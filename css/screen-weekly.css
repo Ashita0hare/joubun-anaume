@@ -1,0 +1,15 @@
+/* 画面 9 週次レポート。すべてのセレクタを .screen[data-screen="weekly"] から始める。 */
+
+.screen[data-screen="weekly"] .weekly-actions { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
+.screen[data-screen="weekly"] .weekly-nav { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px; }
+.screen[data-screen="weekly"] .weekly-range { margin: 0; text-align: center; font-weight: 600; font-size: 14px; line-height: 1.4; }
+.screen[data-screen="weekly"] .weekly-range small { display: block; color: var(--muted); font-weight: 400; font-size: 12px; }
+.screen[data-screen="weekly"] .weekly-status { min-height: 1.4em; margin: 8px 0; color: var(--good); font-size: 14px; }
+.screen[data-screen="weekly"] .weekly-text {
+  margin: 0 0 12px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg);
+  font-family: inherit; font-size: 14px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.screen[data-screen="weekly"] .weekly-fallback {
+  width: 100%; margin-bottom: 12px; padding: 8px; font-size: 13px; font-family: ui-monospace, monospace;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text);
+}

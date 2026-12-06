@@ -91,6 +91,28 @@ export async function getAll(storeName) {
   return run(storeName, "readonly", (store) => store.getAll());
 }
 
+export async function count(storeName) {
+  const db = await open();
+  if (!db) return memory[storeName].size;
+  return run(storeName, "readonly", (store) => store.count());
+}
+
+/** 索引（indexName）の順で最初の 1 件。なければ undefined（例：いちばん古い解答）。 */
+export async function first(storeName, indexName) {
+  const db = await open();
+  if (!db) {
+    return [...memory[storeName].values()].sort((a, b) => String(a[indexName]).localeCompare(String(b[indexName])))[0];
+  }
+  return (await run(storeName, "readonly", (store) => store.index(indexName).getAll(null, 1)))[0];
+}
+
+/** 索引（indexName）の値が lower 以上・upper 未満のもの（例：ある週の解答）。 */
+export async function getRange(storeName, indexName, lower, upper) {
+  const db = await open();
+  if (!db) return [...memory[storeName].values()].filter((v) => v[indexName] >= lower && v[indexName] < upper);
+  return run(storeName, "readonly", (store) => store.index(indexName).getAll(IDBKeyRange.bound(lower, upper, false, true)));
+}
+
 /**
  * いくつかの保存場所の中身を、まとめて入れ替える（読み込み・リセットに使う）。
  * contents は { 保存場所の名前: [新しい中身の配列] }。1 つのトランザクションで行うので、途中で失敗したら何も変わらない。

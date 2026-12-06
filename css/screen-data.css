@@ -19,7 +19,4 @@
 .screen[data-screen="data"] .confirm-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
 .screen[data-screen="data"] .opt { display: flex; align-items: center; gap: 8px; min-height: 44px; }
 .screen[data-screen="data"] .opt input { width: 20px; height: 20px; }
-.screen[data-screen="data"] .data-flash { padding: 8px 12px; border-radius: 8px; margin: 0 0 12px; }
-.screen[data-screen="data"] .data-flash.ok { background: var(--good-bg); border: 1px solid var(--good); }
-.screen[data-screen="data"] .data-flash.ng { background: var(--bad-bg); border: 1px solid var(--bad); }
 .screen[data-screen="data"] .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }

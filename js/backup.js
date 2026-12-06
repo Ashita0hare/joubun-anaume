@@ -8,6 +8,8 @@
 //   - stores の中身は IndexedDB の 4 つの保存場所をそのまま写したもの
 //   - 形を変えるときは version を上げ、古い版のファイルも読めるようにする
 
+import { daysBetween } from "./srs.js";
+
 export const BACKUP_TYPE = "joubun-anaume-backup";
 export const BACKUP_VERSION = 1;
 export const STORE_NAMES = ["settings", "sessions", "attempts", "cards"];
@@ -69,4 +71,48 @@ export function validateBackup(text) {
     counts: Object.fromEntries(STORE_NAMES.map((name) => [name, backup.stores[name].length])),
   };
   return { ok: true, backup, summary };
+}
+
+// ---------------------------------------------------------------- 最終バックアップ（設計書 6.5）
+// 「書き出す」を押した日時を設定 lastBackupAt に入れる（書き出すファイルの settings にも入る）。
+// 実際にファイルを保存できたかは、ブラウザからは分からないので、押した時点で記録する。
+
+/** 書き出しを促すまでの日数。「消されにくい保存」が許可されていないときは短くする。 */
+export const BACKUP_DUE_DAYS = { persisted: 7, notPersisted: 3 };
+
+/** 設定（settings）の最終バックアップの日時を at にする。 */
+export function withBackupTime(stores, at) {
+  const settings = (stores.settings ?? []).filter((s) => s.key !== "lastBackupAt");
+  return { ...stores, settings: [...settings, { key: "lastBackupAt", value: at }] };
+}
+
+/** 読み込むときの中身。最終バックアップの日時がない古いファイルでは、そのファイルを書き出した日時を入れる。 */
+export function storesToRestore(backup) {
+  const has = backup.stores.settings.some((s) => s.key === "lastBackupAt");
+  return has || !backup.exportedAt ? backup.stores : withBackupTime(backup.stores, backup.exportedAt);
+}
+
+/**
+ * 最終バックアップの状態。日付は日時の先頭 10 文字（端末の日付）で比べる。
+ *   lastBackupAt：最後に「書き出す」を押した日時（なければ null）
+ *   firstAnsweredAt：いちばん古い解答の日時（なければ null）
+ *   records：解答の記録と復習の状態の件数の合計（0 なら促さない）
+ *   persisted：消されにくい保存が true（許可済み）／false（許可されていない）／null（このブラウザでは申請できない）
+ *   today："YYYY-MM-DD"
+ * 戻り値 { days：最終バックアップから何日か（なければ null）, never, due：促すか, strong：強めに促すか, limit：促すまでの日数 }
+ *   - 許可済みなら 7 日を過ぎたら促す。まだ一度も書き出していなければ、学習を始めてから 7 日を過ぎたら促す
+ *   - 許可されていなければ 3 日を過ぎたら促す。まだ一度も書き出していなければ、すぐに促す
+ */
+export function backupStatus({ lastBackupAt, firstAnsweredAt, records, persisted, today }) {
+  const strong = persisted !== true;
+  const limit = strong ? BACKUP_DUE_DAYS.notPersisted : BACKUP_DUE_DAYS.persisted;
+  const never = !lastBackupAt;
+  const days = never ? null : daysBetween(String(lastBackupAt).slice(0, 10), today);
+  let due = false;
+  if (records > 0) {
+    if (!never) due = days > limit;
+    else if (strong) due = true;
+    else due = !firstAnsweredAt || daysBetween(String(firstAnsweredAt).slice(0, 10), today) > limit;
+  }
+  return { days, never, due, strong, limit };
 }

@@ -6,36 +6,40 @@
 //   一式そろって中身（SHA-256）が合ったときだけ新しい版として準備し、合わなければ準備をやめる（次に開いたときにやり直す）。
 // - 新しい版の準備ができても、すぐには切り替えない。画面の「更新する」を押したときに切り替え、古い版の保存領域を消す。
 
-const VERSION = "ea8dbfde1e";
+const VERSION = "b0f2e729f6";
 const REVISION = "334AC0000000121_20260624_508AC0000000046";
 const FILES = [
   ["css/base.css", "02cca12c836360d5e93e6e2cf0a2e694407c12ed5da581cad9b27dc3156e9b03"],
-  ["css/screen-common.css", "1f22d922c52014f0c2348c543f136063395249bb8c0f2d7a62ca43ee053e4986"],
-  ["css/screen-data.css", "6ea0e7125347b057a54cbfc1dbb8a46af4212d73d9cc6f0382e0b573019d8103"],
+  ["css/screen-common.css", "20e6dfc15881d89aa4d045952ae5dd38cd38bcc2601ee220de546abaff979add"],
+  ["css/screen-data.css", "35a6175d538518b91406635ea35e812e9299f8882593549f9b330160cc0078ce"],
   ["css/screen-home.css", "a986339e01de364dedbf83480e637f626b9361be3cc3278b96e3affba6da3dbe"],
   ["css/screen-quiz.css", "bfc26f6c43977b40675583d934ca7e1fa49415a983f0fbf96e97df9a790883fa"],
   ["css/screen-result.css", "e7bc6b0a914350304e5ab8e1ed66613db63c48cc0ec8b4a28037b97bf693f3b8"],
   ["css/screen-setup.css", "0bd78230b651a79d8edb034688f69c4567c59cd3dc7bb35eeb9abdf7119aa2dd"],
+  ["css/screen-weekly.css", "6b46044a95cdd8cd45760ac2daf957663941fb238a56bbff0dbfc6b2c6991677"],
   ["css/viewer.css", "bb79b1e0507ec62a763aa1b09e87dbcc05b7eb8fbfb6a8c1baedc35971e04e90"],
   ["data/patent.json", "2167a4f3ddf63e67b06bda51f1a70d4d98a55c39a71896419b29a6945f27c92c"],
   ["icons/icon-192.png", "a02b7ccb00dc1c555959363ba7c01d323005f977fa1f2af0906ef0a8586aaf2a"],
   ["icons/icon-512.png", "aaccfad42924cb52fb2224ef747ce524273cf560d5d116623668688677a9809f"],
   ["icons/icon-maskable-512.png", "d28c4241d19a8573ddfd788077817086ae33f1b8930b5331346bac1792856807"],
-  ["index.html", "797832de88c7e0db6176c341cf50ce3393e98aaaf83ca9aebaf458a041c2a548"],
+  ["index.html", "2b4a75042e60ee182d4989105c3b5f4febea7d8c07db68eb6811100f623019a1"],
   ["js/annotate.js", "4c73827272bdef1c6c49d7f0ba02bc4e40de776c8439321d790bad2f6d5db825"],
-  ["js/backup.js", "f6b48cbc19ae3f3581ad6b1a85ff2d449b2812b98aed9845e0085ad8a1d8e5b4"],
+  ["js/backup.js", "d52ae5d5828a6c189ab14022814c2abf0c221b2df02d148802ae658c253160b2"],
   ["js/data.js", "44ec230050a9814482a08e29a7df092db139c7cfc5e7eebc627620b13c75771b"],
-  ["js/db.js", "0674a4a777edf14be00d91ea7f1b50f08c111700826733a4ab910441588064c5"],
-  ["js/main.js", "214a3944346dd12e1773660448fcb9a146f8cd7fa0d25df8d657121e2919cbf2"],
+  ["js/db.js", "113229f59f27b44d4e60d382200b1bd27049f8db1e0957131436dc20430993e6"],
+  ["js/main.js", "20be501cf054d67f889458eabbf03b7389a53153700e1383b2c0f0814fa531c0"],
   ["js/normalize.js", "c31b974426a3deecf46328e43c7266912766b2b66101348fa66213e88b861b49"],
   ["js/quiz-screen.js", "ee4b45804721b5f6e1fafe58001b80d3df9b30184b667cac8fc428a935d843af"],
   ["js/quiz.js", "86cdf0f30ffdf1d589525f0991d9084ee22fccbf8b7eb16e5a04ef482f462a55"],
-  ["js/screens.js", "edfe83bb2e5af41ab27dd2f90d34ffee5d9c479fa372492d93615bdc6801b58c"],
+  ["js/screens.js", "4e8856422d0c8b92c6c5b4d30874f586869504108ec564387c34d01e934d4c4b"],
   ["js/session.js", "eb8d895f6acd0e73ca3a65920dc6c77a104d3a88fc170fb52a5ed29af81e1d1a"],
   ["js/srs.js", "6bef0cc91ee795e19137727a17d5b5d618fcfcd287d2ff45967eb7aba632c3fe"],
+  ["js/storage.js", "a8ad4b2d43d658be447657886100faea06eb8e2e1606e721cbdc6c4f4556027d"],
   ["js/ui.js", "87f94b183665520dfc41330c4133adbaffed40440916bc1d5281b1ee7673f7af"],
-  ["js/update.js", "c9f878d4595a8060034a2932b478095aee0327ad7026e75b6c7f99ab1b7d0d77"],
+  ["js/update.js", "2b5117c43bac465d814d339b2dbbd68c13768b6c5674976b7c379b29eed94af2"],
   ["js/viewer.js", "6d03e305bdf09cb0c9f68c798b76f3c0299732efc0384de27f73dcbd0d3789fd"],
+  ["js/weekly-screen.js", "66c87d5c5c70b7d7a3c43c07abca8604d1ba26a4507649d06c9489e28fc358ab"],
+  ["js/weekly.js", "60f173b1a00e2ce45af7a0e26be9f108318b79262265ca2bbfea1d33d1cb0479"],
   ["manifest.webmanifest", "d93c1e2b421b0766354cb76de86d456fd695c20e938c31fcf642a187d72757f5"],
 ];
 

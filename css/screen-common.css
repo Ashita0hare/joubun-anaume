@@ -37,3 +37,13 @@
 /* 新しい版のお知らせ（ホーム・設定・データ。update.js） */
 .screen .update-notice { margin: 0 0 12px; padding: 10px 12px; border: 2px solid var(--accent); border-radius: 10px; background: var(--bg); }
 .screen .update-notice p { margin: 0 0 8px; }
+
+/* 操作のあとのお知らせ（書き出しました など。ホーム・設定・データ） */
+.screen .data-flash { padding: 8px 12px; border-radius: 8px; margin: 0 0 12px; overflow-wrap: anywhere; }
+.screen .data-flash.ok { background: var(--good-bg); border: 1px solid var(--good); }
+.screen .data-flash.ng { background: var(--bad-bg); border: 1px solid var(--bad); }
+
+/* 書き出し（バックアップ）を促す枠（ホーム・設定・データ。設計書 6.5）。strong は「消されにくい保存」が許可されていないとき */
+.screen .backup-notice { margin: 12px 0; padding: 10px 12px; border: 2px solid var(--accent); border-radius: 10px; background: var(--bg); }
+.screen .backup-notice p { margin: 0 0 8px; }
+.screen .backup-notice.strong { border-color: var(--bad); background: var(--bad-bg); }

@@ -8,9 +8,12 @@ import {
   currentSession, eligibleFor, indexData, isoWithOffset, loadSettings, reviewStatus, saveSettings, startSession,
 } from "./session.js";
 import { INTERVALS, RANGES, daysBetween, localDate } from "./srs.js";
-import { STORE_NAMES, backupFileName, buildBackup, validateBackup } from "./backup.js";
+import {
+  STORE_NAMES, backupFileName, backupStatus, buildBackup, storesToRestore, validateBackup,
+} from "./backup.js";
+import { persistence, requestPersistenceAgain, usageMB } from "./storage.js";
 import { appBar, h } from "./ui.js";
-import { appVersion, storageInfo, updateNotice, updateStatus } from "./update.js";
+import { appVersion, updateNotice, updateStatus } from "./update.js";
 
 /** 文字サイズの設定を画面に反映する。 */
 export function applyFontSize(settings) {
@@ -41,14 +44,19 @@ async function begin(data, message, overrides = {}) {
 
 // ---------------------------------------------------------------- ホーム
 
-export async function renderHome(root, data) {
+export async function renderHome(root, data, flash = null) {
   const settings = await loadSettings();
   applyFontSize(settings);
   const session = await currentSession();
   const resumable = session && !session.finishedAt && session.revisionId === data.law.revisionId;
   const law = data.law;
   const status = await reviewStatus(data);
+  const backup = await loadBackupState();
   const message = h("p", { class: "warn", role: "status" });
+  const exportFromHome = async () => {
+    const result = await exportRecords(data);
+    renderHome(root, data, result);
+  };
   // 条文データが新しい版になったら、1 回だけ知らせる（設計書 6.1）
   const seenRevision = await db.getSetting("seenRevision");
   if (seenRevision !== law.revisionId) await db.setSetting("seenRevision", law.revisionId);
@@ -56,6 +64,7 @@ export async function renderHome(root, data) {
   root.replaceChildren(
     appBar("条文穴埋め", null),
     h("main", { class: "home" },
+      flash ? h("p", { class: `data-flash ${flash.ok ? "ok" : "ng"}`, role: "status" }, flash.text) : null,
       updateNotice(),
       lawChanged ? h("p", { class: "home-notice", role: "status" },
         `条文データが新しい版になりました（施行日 ${law.enforcementDate}）。`
@@ -64,7 +73,9 @@ export async function renderHome(root, data) {
       db.persistent ? null : h("p", { class: "warn" }, "このブラウザでは学習記録を保存できません（プライベートブラウズなど）。画面を閉じると記録が消えます。"),
       h("div", { class: "home-review" },
         h("p", { class: "home-due" }, "今日の復習 ", h("strong", {}, `${status.due}`), " 件"),
-        h("p", { class: "muted small" }, `これまでに解いた穴 ${status.learned} か所`)),
+        h("p", { class: "muted small" }, `これまでに解いた穴 ${status.learned} か所`),
+        backup.records > 0 ? h("p", { class: "muted small" }, `最終バックアップ：${lastBackupText(backup)}`) : null),
+      backupNotice(backup, exportFromHome),
       message,
       h("div", { class: "home-actions" },
         resumable ? h("a", { class: "button primary wide", href: "#/quiz" },
@@ -74,6 +85,7 @@ export async function renderHome(root, data) {
         h("button", { class: resumable || status.due > 0 ? "wide" : "primary wide", onclick: () => begin(data, message) },
           "10問を始める", h("small", {}, settingsSummary(settings))),
         h("a", { class: "button wide", href: "#/setup" }, "出題の設定"),
+        h("a", { class: "button wide", href: "#/weekly" }, "週次レポート"),
         h("a", { class: "button wide", href: "#/data" }, "設定・データ"),
         h("a", { class: "button wide", href: "#/view/1" }, "条文閲覧（判別結果と穴の確認）"))),
   );
@@ -222,7 +234,7 @@ export async function renderData(root, data, flash = null) {
   const byStage = INTERVALS.map((days, i) => [i + 1, days, live.filter((c) => c.stage === i + 1).length]);
   const orphans = [...status.orphans].sort((a, b) => (a.articleNum ?? "").localeCompare(b.articleNum ?? "", "ja", { numeric: true }));
   const row = (k, v) => [h("dt", {}, k), h("dd", {}, v)];
-  const storage = await storageInfo();
+  const usage = await usageMB();
 
   root.replaceChildren(
     appBar("設定・データ", "#/"),
@@ -240,10 +252,8 @@ export async function renderData(root, data, flash = null) {
           row("出典", h("a", { href: "https://laws.e-gov.go.jp/", target: "_blank", rel: "noopener" }, "e-Gov法令検索（デジタル庁）")))),
       h("section", {}, h("h2", {}, "アプリの版"),
         updateStatus(),
-        h("dl", { class: "data-list" },
-          row("保存のしかた", storage.persisted === true ? "消されにくい保存（ブラウザが許可済み）"
-            : storage.persisted === false ? "通常（端末の空きが少ないと、ブラウザが消すことがあります）" : "不明"),
-          storage.usageMB !== null ? row("使っている量", `約 ${storage.usageMB} MB（条文データ・アプリのファイル・学習記録）`) : null),
+        usage !== null ? h("dl", { class: "data-list" },
+          row("使っている量", `約 ${usage} MB（条文データ・アプリのファイル・学習記録）`)) : null,
         appVersion ? null : h("p", { class: "muted small" }, "公開版の作り方と公開のしかたは README「公開（GitHub Pages）」を見てください。")),
       h("section", {}, h("h2", {}, "復習の状態"),
         h("dl", { class: "data-list" },
@@ -274,19 +284,12 @@ async function recordsSection(root, data) {
   const counts = Object.fromEntries(STORE_NAMES.map((n) => [n, stores[n].length]));
   const panel = h("div", { class: "records-panel" });          // 読み込み・消すときの確認を出す場所
   const done = (text, ok = true) => renderData(root, data, { text, ok });
-
-  // ---- 書き出し：JSON ファイルとして保存する（スマホではダウンロードのフォルダに入る）
-  const exportRecords = () => {
-    const backup = buildBackup(stores, data.law, isoWithOffset());
-    const blob = new Blob([JSON.stringify(backup)], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = h("a", { href: url, download: backupFileName() });
-    document.body.append(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 10000);
-    panel.replaceChildren(h("p", { class: "data-flash ok" },
-      `書き出しました：${a.download}（${Math.ceil(blob.size / 1024)} KB）。ダウンロードのフォルダを確かめてください。`));
+  const backup = await loadBackupState();
+  const exportHere = async () => renderData(root, data, await exportRecords(data));
+  const askAgain = async () => {
+    const granted = await requestPersistenceAgain();
+    done(granted ? "「消されにくい保存」が許可されました。"
+      : "許可されませんでした。ホーム画面に追加したアプリから開いて、もう一度お試しください。", !!granted);
   };
 
   // ---- 読み込み：ファイルを確かめ、件数を見せてから、いまの記録と置き換える
@@ -312,7 +315,7 @@ async function recordsSection(root, data) {
           "条文データの版が、書き出したときと違います。対応する穴がない記録は「対応する穴がなくなった履歴」として残ります。") : null,
         h("div", { class: "confirm-actions" },
           h("button", { class: "danger", onclick: async () => {
-            await db.replaceStores(result.backup.stores);
+            await db.replaceStores(storesToRestore(result.backup));
             done(`読み込みました（${countText(sm.counts)}）。`);
           } }, "置き換えて読み込む"),
           h("button", { onclick: () => panel.replaceChildren() }, "やめる"))));
@@ -336,11 +339,78 @@ async function recordsSection(root, data) {
 
   return h("section", {}, h("h2", {}, "学習記録の管理"),
     h("p", { class: "small" }, `いまの記録：${countText(counts)}`),
-    h("p", { class: "muted small" }, "学習記録はこのブラウザの中だけにあります。機種変更やブラウザのデータ削除に備えて、ときどき書き出してください。"),
+    h("dl", { class: "data-list" },
+      h("dt", {}, "最終バックアップ"), h("dd", {}, lastBackupText(backup)),
+      h("dt", {}, "消されにくい保存"), h("dd", {}, PERSIST_TEXT[String(backup.persisted)])),
+    backup.persisted === true ? null : h("p", { class: "muted small" },
+      "Chrome では、ホーム画面に追加したアプリから開くと許可されやすくなります。"
+      + `許可されていない間は、最後のバックアップから ${backup.limit} 日を過ぎるとホームでお知らせします（許可済みなら 7 日）。`),
+    backup.persisted === false ? h("button", { class: "wide", onclick: askAgain }, "もう一度申請する") : null,
+    backupNotice(backup),
+    h("p", { class: "muted small" }, "学習記録はこのブラウザの中だけにあります。「消されにくい保存」でも、ブラウザのデータ削除・アンインストール・機種変更では消えるので、ときどき書き出してください。"),
     h("div", { class: "records-actions" },
-      h("button", { onclick: exportRecords }, "書き出す（バックアップ）"),
+      h("button", { onclick: exportHere }, "書き出す（バックアップ）"),
       h("button", { onclick: () => fileInput.click() }, "読み込む"),
       h("button", { class: "danger-outline", onclick: confirmReset }, "すべて消す")),
     fileInput,
     panel);
+}
+
+// ---------------------------------------------------------------- 最終バックアップ（ホーム・設定・データ。設計書 6.5）
+
+const PERSIST_TEXT = {
+  true: "許可されています（端末の空きが少なくなっても、ブラウザが自動で消すことはありません）",
+  false: "許可されていません（端末の空きが少なくなると、ブラウザが学習記録を自動で消すことがあります）",
+  null: "このブラウザでは申請できません（端末の空きが少なくなると、ブラウザが学習記録を自動で消すことがあります）",
+};
+
+/** 最終バックアップの状態（backup.js の backupStatus）に、表示に使う値を足したもの。 */
+async function loadBackupState() {
+  const [lastBackupAt, attempts, cards, first, persisted] = await Promise.all([
+    db.getSetting("lastBackupAt"), db.count("attempts"), db.count("cards"), db.first("attempts", "answeredAt"), persistence()]);
+  const records = attempts + cards;
+  const status = backupStatus({ lastBackupAt, firstAnsweredAt: first?.answeredAt ?? null, records, persisted, today: localDate() });
+  return { ...status, lastBackupAt, records, persisted };
+}
+
+/** 「3日前（2026-12-03 21:05）」「今日（…）」「まだありません」。 */
+function lastBackupText(state) {
+  if (state.never) return "まだありません";
+  const when = String(state.lastBackupAt).slice(0, 16).replace("T", " ");
+  return `${state.days <= 0 ? "今日" : `${state.days}日前`}（${when}）`;
+}
+
+/**
+ * 書き出しを促す枠。促す時期でなければ null。許可されていないときは赤い枠で、理由も書く。
+ * onExport がなければボタンを付けない（設定・データ画面は、すぐ下に「書き出す」があるため）。
+ */
+function backupNotice(state, onExport = null) {
+  if (!state.due) return null;
+  const title = state.never ? "まだバックアップを取っていません。" : `最後のバックアップから ${state.days} 日たちました。`;
+  const reason = state.strong
+    ? "この端末では、学習記録が「消されにくい保存」になっていません。空き容量が少なくなると、ブラウザが記録を自動で消すことがあります。書き出してバックアップを取ってください。"
+    : "学習記録は、この端末のブラウザの中にしかありません。書き出してバックアップを取りましょう。";
+  return h("div", { class: `backup-notice${state.strong ? " strong" : ""}`, role: "status" },
+    h("p", {}, h("strong", {}, title)),
+    h("p", { class: "small" }, reason),
+    // ふだんの促しでは「10問を始める」を目立たせたままにし、強めに促すときだけボタンも目立たせる
+    onExport ? h("button", { class: state.strong ? "primary wide" : "wide", onclick: onExport }, "書き出す（バックアップ）") : null);
+}
+
+/**
+ * 学習記録を JSON ファイルに書き出す（スマホではダウンロードのフォルダに入る）。設計書 6.3。
+ * 押した日時を最終バックアップとして設定に入れてから書き出すので、ファイルの設定にも入る。戻り値は画面に出すお知らせ。
+ */
+async function exportRecords(data) {
+  const at = isoWithOffset();
+  await db.setSetting("lastBackupAt", at);
+  const stores = Object.fromEntries(await Promise.all(STORE_NAMES.map(async (n) => [n, await db.getAll(n)])));
+  const blob = new Blob([JSON.stringify(buildBackup(stores, data.law, at))], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = h("a", { href: url, download: backupFileName() });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+  return { ok: true, text: `書き出しました：${a.download}（${Math.ceil(blob.size / 1024)} KB）。ダウンロードのフォルダを確かめてください。` };
 }

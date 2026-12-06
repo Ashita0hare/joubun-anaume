@@ -36,7 +36,6 @@ const STATUS_TEXT = {
 export async function startUpdates() {
   if (!appVersion) return;
   if (!("serviceWorker" in navigator)) return setStatus("unsupported");
-  navigator.storage?.persist?.().catch(() => {});      // ブラウザが学習記録や保存したファイルを消しにくくする
   try {
     registration = await navigator.serviceWorker.register("sw.js", { updateViaCache: "none" });
   } catch (error) {
@@ -147,14 +146,4 @@ function noticeBox() {
     h("p", {}, h("strong", {}, STATUS_TEXT[state.status])),
     updating ? null : h("p", { class: "small" }, "更新すると画面を読み直します。出題の途中でも、続きから再開できます。"),
     updating ? null : h("button", { class: "primary wide", onclick: applyUpdate }, "更新する"));
-}
-
-/** 保存領域の状態（消されにくい設定か・使っている量）。設定・データ画面に出す。 */
-export async function storageInfo() {
-  const persisted = await navigator.storage?.persisted?.().catch(() => null);
-  const estimate = await navigator.storage?.estimate?.().catch(() => null);
-  return {
-    persisted: persisted ?? null,
-    usageMB: estimate?.usage != null ? Math.round((estimate.usage / 1024 / 1024) * 10) / 10 : null,
-  };
 }
