@@ -1,0 +1,12 @@
+/* 画面 5 結果。すべてのセレクタを .screen[data-screen="result"] から始める。 */
+
+.screen[data-screen="result"] .result-summary { font-size: 22px; font-weight: 700; text-align: center; margin: 8px 0 16px; }
+.screen[data-screen="result"] .result-list { padding-left: 0; list-style: none; margin: 0; }
+.screen[data-screen="result"] .result-list li { border-top: 1px solid var(--line); padding: 10px 0; }
+.screen[data-screen="result"] .result-head { margin: 0 0 4px; }
+.screen[data-screen="result"] .result-list .mark { font-weight: 700; }
+.screen[data-screen="result"] .result-list li.good .mark { color: var(--good); }
+.screen[data-screen="result"] .result-list li.bad .mark { color: var(--bad); }
+.screen[data-screen="result"] .result-text { margin: 0; font-size: 14px; line-height: 1.8; }
+.screen[data-screen="result"] .result-text mark { background: color-mix(in srgb, var(--accent) 22%, transparent); color: inherit; padding: 0 2px; border-radius: 3px; }
+.screen[data-screen="result"] .result-next { margin: 4px 0 0; color: var(--muted); }

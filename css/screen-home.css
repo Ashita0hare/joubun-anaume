@@ -1,0 +1,9 @@
+/* 画面 1 ホーム。すべてのセレクタを .screen[data-screen="home"] から始める。 */
+
+.screen[data-screen="home"] .home-law { color: var(--muted); font-size: 13px; }
+.screen[data-screen="home"] .home-actions { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
+.screen[data-screen="home"] .home-review { margin: 8px 0 4px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
+.screen[data-screen="home"] .home-review p { margin: 0; }
+.screen[data-screen="home"] .home-due { font-size: 16px; }
+.screen[data-screen="home"] .home-due strong { font-size: 24px; color: var(--accent); }
+.screen[data-screen="home"] .home-notice { margin: 0 0 8px; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); font-size: 14px; }

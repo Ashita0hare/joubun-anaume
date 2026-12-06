@@ -1,0 +1,39 @@
+/* ホーム・出題の設定・出題・結果に共通の部品（上のバー・ボタン・下の操作欄・入力欄）。
+   すべてのセレクタを .screen（これらの画面の外枠）から始める。 */
+
+.screen { max-width: 640px; margin: 0 auto; min-height: 100vh; display: flex; flex-direction: column; background: var(--surface); }
+.screen .app-bar {
+  position: sticky; top: 0; z-index: 2;
+  display: grid; grid-template-columns: 44px 1fr 44px; align-items: center;
+  padding: 6px 8px; background: var(--surface); border-bottom: 1px solid var(--line);
+}
+.screen .app-bar h1 { margin: 0; font-size: 16px; text-align: center; }
+.screen .app-bar-back { font-size: 28px; line-height: 1; color: var(--accent); text-decoration: none; text-align: center; padding: 4px; }
+.screen main { flex: 1; padding: 16px; }
+
+/* ボタン（指で押しやすい大きさ） */
+.screen button, .screen .button {
+  display: inline-flex; flex-direction: column; align-items: center; justify-content: center;
+  min-height: 48px; padding: 8px 14px; font-size: 16px; border-radius: 10px;
+  border: 1px solid var(--line); background: var(--bg); color: var(--text); text-decoration: none; cursor: pointer;
+}
+.screen .primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+.screen .wide { width: 100%; }
+.screen button small { font-size: 12px; font-weight: 400; opacity: .85; margin-top: 2px; }
+.screen button.link { min-height: auto; border: none; background: none; color: var(--accent); padding: 4px 0; }
+.screen button:disabled { opacity: .4; }
+
+/* 画面の下の操作欄（親指で届く位置） */
+.screen .answer-bar {
+  position: sticky; bottom: 0; z-index: 2;
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+  background: var(--surface); border-top: 1px solid var(--line);
+}
+
+.screen .answer-input { width: 100%; padding: 10px; font-size: 16px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--bg); color: var(--text); }
+
+/* 新しい版のお知らせ（ホーム・設定・データ。update.js） */
+.screen .update-notice { margin: 0 0 12px; padding: 10px 12px; border: 2px solid var(--accent); border-radius: 10px; background: var(--bg); }
+.screen .update-notice p { margin: 0 0 8px; }

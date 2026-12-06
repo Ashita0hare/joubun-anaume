@@ -1,0 +1,40 @@
+/* 画面 3・4 出題（選択式・入力式・自己採点・並べ替え）。すべてのセレクタを .screen[data-screen="quiz"] から始める。 */
+
+.screen[data-screen="quiz"] .quiz-meta { margin: 0 0 8px; font-size: 13px; }
+.screen[data-screen="quiz"] .quiz-ref { font-weight: 700; font-size: 15px; }
+.screen[data-screen="quiz"] .tag { display: inline-block; padding: 0 6px; border-radius: 4px; background: var(--bg); border: 1px solid var(--line); font-size: 12px; }
+.screen[data-screen="quiz"] .quiz-text { font-size: var(--quiz-font); line-height: 2.1; }
+.screen[data-screen="quiz"] .quiz-text .sent.loc-proviso { background: var(--loc-proviso-bg); }
+.screen[data-screen="quiz"] .quiz-text .sent.loc-latter { background: var(--loc-latter-bg); }
+.screen[data-screen="quiz"] .quiz-text.skeleton .paren { display: none; }
+.screen[data-screen="quiz"] .blank { display: inline; padding: 1px 4px; margin: 0 2px; border-radius: 4px; border: 2px dashed var(--muted); }
+.screen[data-screen="quiz"] .blank.current { border-color: var(--accent); border-style: solid; background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.screen[data-screen="quiz"] .blank.revealed { border-style: solid; }
+.screen[data-screen="quiz"] .blank.good { border-color: var(--good); background: var(--good-bg); }
+.screen[data-screen="quiz"] .blank.bad { border-color: var(--bad); background: var(--bad-bg); }
+.screen[data-screen="quiz"] .blank .placed { display: inline-block; padding: 0 4px; margin: 1px; border-radius: 4px; background: var(--bg); border: 1px solid var(--line); }
+.screen[data-screen="quiz"] .feedback { margin-top: 16px; padding: 10px 12px; border-radius: 10px; font-size: 15px; }
+.screen[data-screen="quiz"] .feedback.good { background: var(--good-bg); border: 1px solid var(--good); }
+.screen[data-screen="quiz"] .feedback.bad { background: var(--bad-bg); border: 1px solid var(--bad); }
+.screen[data-screen="quiz"] .feedback-title { margin: 0 0 4px; font-weight: 700; font-size: 18px; }
+.screen[data-screen="quiz"] .feedback p { margin: 4px 0; }
+.screen[data-screen="quiz"] .given { text-decoration: line-through; }
+
+.screen[data-screen="quiz"] .choices { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.screen[data-screen="quiz"] .choices.three { grid-template-columns: 1fr 1fr 1fr; }
+.screen[data-screen="quiz"] button.choice { font-size: 15px; line-height: 1.35; }
+.screen[data-screen="quiz"] .input-row { display: flex; gap: 8px; }
+.screen[data-screen="quiz"] .keypad-area { display: flex; flex-direction: column; gap: 6px; }
+.screen[data-screen="quiz"] .keypad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.screen[data-screen="quiz"] .unit-keys { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; }
+.screen[data-screen="quiz"] button.key { min-height: 44px; font-size: 18px; padding: 4px; }
+.screen[data-screen="quiz"] button.unit { font-size: 14px; }
+.screen[data-screen="quiz"] .self-marks { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.screen[data-screen="quiz"] button.self .mark { font-size: 24px; line-height: 1; }
+.screen[data-screen="quiz"] button.self .label { font-size: 12px; }
+.screen[data-screen="quiz"] .self-o .mark { color: var(--good); } .screen[data-screen="quiz"] .self-x .mark { color: var(--bad); }
+.screen[data-screen="quiz"] .order-area { display: flex; flex-direction: column; gap: 8px; }
+.screen[data-screen="quiz"] .chips { display: flex; flex-wrap: wrap; gap: 6px; max-height: 40vh; overflow-y: auto; }
+.screen[data-screen="quiz"] button.chip { min-height: 44px; font-size: 15px; padding: 6px 10px; flex-direction: row; }
+.screen[data-screen="quiz"] .order-actions { display: grid; grid-template-columns: 1fr 1fr 1.4fr; gap: 6px; }
+.screen[data-screen="quiz"] .tag.review { border-color: var(--accent); color: var(--accent); margin-left: 4px; }

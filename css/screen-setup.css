@@ -1,0 +1,8 @@
+/* 画面 2 出題の設定。すべてのセレクタを .screen[data-screen="setup"] から始める。 */
+
+.screen[data-screen="setup"] .setup fieldset { border: 1px solid var(--line); border-radius: 10px; margin: 0 0 12px; padding: 8px 12px 10px; }
+.screen[data-screen="setup"] .setup legend { font-weight: 600; font-size: 14px; padding: 0 4px; }
+.screen[data-screen="setup"] .setup .opt { display: flex; align-items: center; gap: 8px; min-height: 44px; font-size: 15px; }
+.screen[data-screen="setup"] .setup .opt input { width: 20px; height: 20px; }
+.screen[data-screen="setup"] .opt-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 8px; }
+.screen[data-screen="setup"] .setup-count { margin: 0; font-size: 13px; color: var(--muted); text-align: center; }

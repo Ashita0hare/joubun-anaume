@@ -1,0 +1,346 @@
+// 画面「ホーム」「出題の設定」「結果」「設定・データ」。
+
+import * as db from "./db.js";
+import { BLOCK_KIND_NAMES, HOLE_CAT_NAMES, LOC_NAMES, PAREN_KIND_NAMES } from "./data.js";
+import { BLOCK_KINDS, MODES, WORD_CATS, defaultSettings } from "./quiz.js";
+import { isGood } from "./quiz-screen.js";
+import {
+  currentSession, eligibleFor, indexData, isoWithOffset, loadSettings, reviewStatus, saveSettings, startSession,
+} from "./session.js";
+import { INTERVALS, RANGES, daysBetween, localDate } from "./srs.js";
+import { STORE_NAMES, backupFileName, buildBackup, validateBackup } from "./backup.js";
+import { appBar, h } from "./ui.js";
+import { appVersion, storageInfo, updateNotice, updateStatus } from "./update.js";
+
+/** 文字サイズの設定を画面に反映する。 */
+export function applyFontSize(settings) {
+  document.documentElement.dataset.fontSize = settings.fontSize;
+}
+
+function settingsSummary(s) {
+  const parts = [MODES[s.mode], s.multi ? "複数穴" : "1問1穴"];
+  if (s.skeleton) parts.push("骨格読み");
+  if ((s.range ?? "normal") !== "normal") parts.push(RANGES[s.range]);
+  if (s.articles.trim()) parts.push(`範囲 ${s.articles.trim()}`);
+  return parts.join("・");
+}
+
+/** 新しいセッションを始めて出題画面へ。出せる穴がなければ message に知らせる。overrides で設定の一部を変える。 */
+async function begin(data, message, overrides = {}) {
+  const settings = await loadSettings();
+  const session = await startSession(data, settings, overrides);
+  if (!session) {
+    const range = overrides.range ?? settings.range ?? "normal";
+    message.textContent = range === "due" ? "いまの出題の形・設定で出せる、期限の来た復習はありません。"
+      : range === "weak" ? "苦手な穴（最後に×・△だった穴など）は、いまの設定ではありません。"
+        : "この設定で出題できる穴がありません（解いたことのない穴が残っていないか、絞り込みが狭すぎます）。";
+    return;
+  }
+  location.hash = location.hash === "#/quiz" ? "#/quiz?" : "#/quiz";
+}
+
+// ---------------------------------------------------------------- ホーム
+
+export async function renderHome(root, data) {
+  const settings = await loadSettings();
+  applyFontSize(settings);
+  const session = await currentSession();
+  const resumable = session && !session.finishedAt && session.revisionId === data.law.revisionId;
+  const law = data.law;
+  const status = await reviewStatus(data);
+  const message = h("p", { class: "warn", role: "status" });
+  // 条文データが新しい版になったら、1 回だけ知らせる（設計書 6.1）
+  const seenRevision = await db.getSetting("seenRevision");
+  if (seenRevision !== law.revisionId) await db.setSetting("seenRevision", law.revisionId);
+  const lawChanged = seenRevision && seenRevision !== law.revisionId;
+  root.replaceChildren(
+    appBar("条文穴埋め", null),
+    h("main", { class: "home" },
+      updateNotice(),
+      lawChanged ? h("p", { class: "home-notice", role: "status" },
+        `条文データが新しい版になりました（施行日 ${law.enforcementDate}）。`
+        + "改正で穴がなくなった学習履歴は「設定・データ」で確かめられます。") : null,
+      h("p", { class: "home-law" }, `${law.title}　施行日 ${law.enforcementDate} の版`),
+      db.persistent ? null : h("p", { class: "warn" }, "このブラウザでは学習記録を保存できません（プライベートブラウズなど）。画面を閉じると記録が消えます。"),
+      h("div", { class: "home-review" },
+        h("p", { class: "home-due" }, "今日の復習 ", h("strong", {}, `${status.due}`), " 件"),
+        h("p", { class: "muted small" }, `これまでに解いた穴 ${status.learned} か所`)),
+      message,
+      h("div", { class: "home-actions" },
+        resumable ? h("a", { class: "button primary wide", href: "#/quiz" },
+          `続きから（${session.index + 1} / ${session.questions.length}問目）`) : null,
+        status.due > 0 ? h("button", { class: resumable ? "wide" : "primary wide", onclick: () => begin(data, message, { range: "due" }) },
+          "今日の復習をする", h("small", {}, `${MODES[settings.mode]}・期限の来た穴だけ`)) : null,
+        h("button", { class: resumable || status.due > 0 ? "wide" : "primary wide", onclick: () => begin(data, message) },
+          "10問を始める", h("small", {}, settingsSummary(settings))),
+        h("a", { class: "button wide", href: "#/setup" }, "出題の設定"),
+        h("a", { class: "button wide", href: "#/data" }, "設定・データ"),
+        h("a", { class: "button wide", href: "#/view/1" }, "条文閲覧（判別結果と穴の確認）"))),
+  );
+}
+
+// ---------------------------------------------------------------- 出題の設定
+
+export async function renderSetup(root, data) {
+  let settings = await loadSettings();
+  applyFontSize(settings);
+  const holeCount = h("p", { class: "setup-count", role: "status" });
+  const rangeError = h("p", { class: "warn small" });
+
+  const update = () => {
+    const { eligible, errors } = eligibleFor(data, settings);
+    const groups = new Set(eligible.map((e) => e.hole.group));
+    holeCount.textContent = `この設定で出題できる穴：${eligible.length} か所（語 ${groups.size} 種類）`;
+    rangeError.textContent = errors.length ? `条文の範囲で読めなかった部分：${errors.join("、")}` : "";
+    saveSettings(settings);
+    applyFontSize(settings);
+  };
+
+  const radio = (name, value, label, current, onchange) => h("label", { class: "opt" },
+    h("input", { type: "radio", name, value, checked: current === value, onchange: () => { onchange(value); update(); render(); } }),
+    label);
+  const check = (obj, key, label, extra = null) => h("label", { class: "opt" },
+    h("input", { type: "checkbox", checked: !!obj[key], onchange: (e) => { obj[key] = e.target.checked; update(); } }),
+    label, extra);
+
+  const render = () => {
+    const isWord = settings.mode === "choice" || settings.mode === "input" || settings.mode === "self";
+    const isBlock = settings.mode === "order" || settings.mode === "self";
+    root.replaceChildren(
+      appBar("出題の設定", "#/"),
+      h("main", { class: "setup" },
+        h("fieldset", {}, h("legend", {}, "出題の形"),
+          ...Object.entries(MODES).map(([k, label]) => radio("mode", k, label, settings.mode, (v) => { settings.mode = v; }))),
+        h("fieldset", {}, h("legend", {}, "出題の範囲"),
+          ...Object.entries(RANGES).map(([k, label]) => radio("range", k, label, settings.range ?? "normal", (v) => { settings.range = v; })),
+          h("p", { class: "muted small" }, "「復習＋新しい穴」は、期限の来た復習を先に出し、残りを解いたことのない穴で埋めます。"
+            + "苦手な穴は、最後に×か△だった穴と、×が2回以上ある穴です。")),
+        h("fieldset", {}, h("legend", {}, "1問の穴"),
+          radio("multi", "one", "1つ", settings.multi ? "many" : "one", () => { settings.multi = false; }),
+          radio("multi", "many", "複数（同じ条文から最大3つ）", settings.multi ? "many" : "one", () => { settings.multi = true; })),
+        settings.mode === "order" ? h("fieldset", {}, h("legend", {}, "並べ替えのチップ"),
+          radio("gran", "phrase", "句（標準）", settings.granularity, (v) => { settings.granularity = v; }),
+          radio("gran", "bunsetsu", "文節（細かい）", settings.granularity, (v) => { settings.granularity = v; })) : null,
+        h("fieldset", {}, h("legend", {}, "かっこ書き"),
+          check(settings, "skeleton", "骨格読み（かっこ書きを隠し、かっこ書きの中の穴は出さない）"),
+          radio("pscope", "all", "かっこ書きの中と外の両方", settings.parenScope, (v) => { settings.parenScope = v; }),
+          radio("pscope", "outside", "かっこ書きの外だけ", settings.parenScope, (v) => { settings.parenScope = v; }),
+          radio("pscope", "inside", "かっこ書きの中だけ", settings.parenScope, (v) => { settings.parenScope = v; }),
+          h("p", { class: "muted small" }, "かっこ書きの分類（中の穴とかっこ書きのブロック穴に使う）"),
+          h("div", { class: "opt-grid" }, ...Object.entries(PAREN_KIND_NAMES).map(([k, n]) => check(settings.parenKinds, k, n)))),
+        h("fieldset", {}, h("legend", {}, "所在"),
+          h("div", { class: "opt-grid" }, ...Object.entries(LOC_NAMES).map(([k, n]) => check(settings.locs, k, n)))),
+        isWord ? h("fieldset", {}, h("legend", {}, "語句穴のカテゴリ"),
+          h("div", { class: "opt-grid" }, ...WORD_CATS.map((k) => check(settings.cats, k, HOLE_CAT_NAMES[k],
+            k === "ref" ? h("small", { class: "muted" }, "（既定では出さない）") : null)))) : null,
+        isBlock ? h("fieldset", {}, h("legend", {}, "ブロック穴"),
+          h("div", { class: "opt-grid" }, ...BLOCK_KINDS.map((k) => check(settings.blocks, k, BLOCK_KIND_NAMES[k])))) : null,
+        h("fieldset", {}, h("legend", {}, "条文の範囲"),
+          h("input", { type: "text", class: "answer-input", value: settings.articles, placeholder: "例：29〜39、68、48の3（空欄ならすべて）",
+            oninput: (e) => { settings.articles = e.target.value; update(); } }),
+          h("p", { class: "muted small" }, "「29-39」は範囲、「48-3」は48条の3として読みます。"),
+          rangeError),
+        h("fieldset", {}, h("legend", {}, "文字の大きさ"),
+          radio("font", "small", "小", settings.fontSize, (v) => { settings.fontSize = v; }),
+          radio("font", "medium", "中", settings.fontSize, (v) => { settings.fontSize = v; }),
+          radio("font", "large", "大", settings.fontSize, (v) => { settings.fontSize = v; })),
+        h("p", { class: "muted small" }, "カテゴリの比重（どのカテゴリをどれくらい出すか）は設計書5章の既定値を使います。"),
+        h("button", { class: "link", onclick: () => { settings = defaultSettings(); update(); render(); } }, "既定に戻す")),
+      h("footer", { class: "answer-bar" },
+        holeCount,
+        h("button", { class: "primary wide", onclick: () => begin(data, holeCount) }, "この設定で10問")),
+    );
+    update();
+  };
+  render();
+}
+
+// ---------------------------------------------------------------- 結果
+
+export async function renderResult(root, data) {
+  const session = await currentSession();
+  if (!session) {
+    location.hash = "#/";
+    return;
+  }
+  const { units, holes } = indexData(data);
+  const answers = session.answers;
+  const scored = answers.filter((a) => !a.self);
+  const correct = scored.filter((a) => a.correct).length;
+  const selfCounts = { o: 0, d: 0, x: 0 };
+  for (const a of answers) if (a.self) selfCounts[a.self] += 1;
+  const summary = session.settings.mode === "self"
+    ? `○ ${selfCounts.o}　△ ${selfCounts.d}　× ${selfCounts.x}`
+    : `${scored.length}問中 ${correct}問 正解`;
+
+  const summaryEl = h("p", { class: "result-summary" }, summary);
+  root.replaceChildren(
+    appBar("結果", "#/"),
+    h("main", { class: "result" },
+      summaryEl,
+      h("ol", { class: "result-list" }, answers.map((a) => {
+        const hole = holes.get(a.holeId);
+        const info = units.get(session.questions[a.q].unitId);
+        if (!hole || !info) return h("li", {}, "（この穴は条文データにありません）");
+        return h("li", { class: isGood(a) ? "good" : "bad" },
+          h("p", { class: "result-head" },
+            h("span", { class: "mark" }, a.self ? { o: "○", d: "△", x: "×" }[a.self] : a.correct ? "○" : "×"), " ",
+            h("strong", {}, info.unit.ref), " ",
+            h("span", { class: "muted" }, hole.type === "block" ? BLOCK_KIND_NAMES[hole.kind] : HOLE_CAT_NAMES[hole.cat])),
+          h("p", { class: "result-text" }, sentenceWithHole(info.unit, hole)),
+          !isGood(a) && a.given && !a.self ? h("p", { class: "muted small" }, `あなたの答え：${a.given}`) : null,
+          a.nextDue ? h("p", { class: "result-next small" }, `次の復習：${dueLabel(a.nextDue)}（段階 ${a.stage}）`) : null);
+      }))),
+    h("footer", { class: "answer-bar" },
+      h("button", { class: "primary wide", onclick: () => begin(data, summaryEl) }, "同じ設定でもう10問"),
+      h("a", { class: "button wide", href: "#/" }, "ホームへ")),
+  );
+}
+
+/** 次の復習日の表示（例：12月9日（3日後））。 */
+function dueLabel(due) {
+  const [, m, d] = due.split("-").map(Number);
+  const days = daysBetween(localDate(), due);
+  return `${m}月${d}日（${days <= 0 ? "今日" : days === 1 ? "明日" : `${days}日後`}）`;
+}
+
+/** 穴を含む文を、穴の部分に印を付けて表示する。 */
+function sentenceWithHole(unit, hole) {
+  const s = unit.sentences.find((x) => x.start <= hole.start && hole.start < x.end) ?? { start: 0, end: unit.text.length };
+  return [unit.text.slice(s.start, hole.start), h("mark", {}, unit.text.slice(hole.start, hole.end)), unit.text.slice(hole.end, s.end)];
+}
+
+// ---------------------------------------------------------------- 設定・データ
+
+export async function renderData(root, data, flash = null) {
+  const settings = await loadSettings();
+  applyFontSize(settings);
+  const law = data.law;
+  const status = await reviewStatus(data);
+  const { holes } = indexData(data);
+  const live = status.cards.filter((c) => holes.has(c.holeId));
+  const byStage = INTERVALS.map((days, i) => [i + 1, days, live.filter((c) => c.stage === i + 1).length]);
+  const orphans = [...status.orphans].sort((a, b) => (a.articleNum ?? "").localeCompare(b.articleNum ?? "", "ja", { numeric: true }));
+  const row = (k, v) => [h("dt", {}, k), h("dd", {}, v)];
+  const storage = await storageInfo();
+
+  root.replaceChildren(
+    appBar("設定・データ", "#/"),
+    h("main", { class: "data" },
+      flash ? h("p", { class: `data-flash ${flash.ok ? "ok" : "ng"}`, role: "status" }, flash.text) : null,
+      await recordsSection(root, data),
+      h("section", {}, h("h2", {}, "条文データの版"),
+        h("dl", { class: "data-list" },
+          row("法令", `${law.title}（${law.lawNum}）`),
+          row("施行日", law.enforcementDate),
+          row("改正ID", law.revisionId),
+          row("基準日", law.baseDate ?? "指定なし（現行）"),
+          row("取得日", String(law.fetchedAt).slice(0, 10)),
+          row("生成日", String(law.builtAt).slice(0, 16).replace("T", " ")),
+          row("出典", h("a", { href: "https://laws.e-gov.go.jp/", target: "_blank", rel: "noopener" }, "e-Gov法令検索（デジタル庁）")))),
+      h("section", {}, h("h2", {}, "アプリの版"),
+        updateStatus(),
+        h("dl", { class: "data-list" },
+          row("保存のしかた", storage.persisted === true ? "消されにくい保存（ブラウザが許可済み）"
+            : storage.persisted === false ? "通常（端末の空きが少ないと、ブラウザが消すことがあります）" : "不明"),
+          storage.usageMB !== null ? row("使っている量", `約 ${storage.usageMB} MB（条文データ・アプリのファイル・学習記録）`) : null),
+        appVersion ? null : h("p", { class: "muted small" }, "公開版の作り方と公開のしかたは README「公開（GitHub Pages）」を見てください。")),
+      h("section", {}, h("h2", {}, "復習の状態"),
+        h("dl", { class: "data-list" },
+          row("今日の復習", `${status.due} 件`),
+          row("解いたことのある穴", `${status.learned} か所`),
+          ...byStage.flatMap(([stage, days, n]) => row(`段階 ${stage}（${days}日ごと）`, `${n} か所`)))),
+      h("section", {}, h("h2", {}, `対応する穴がなくなった履歴（${orphans.length} 件）`),
+        h("p", { class: "muted small" },
+          "辞書の語を外したり、条文データを新しい版に取り直したりして、穴がなくなった学習履歴です。"
+          + "削除せずに残しています（復習には出しません）。同じ穴がまた現れると、自動で元の履歴につながります。"),
+        orphans.length
+          ? h("ul", { class: "orphan-list" }, orphans.map((c) => h("li", {},
+            h("p", { class: "orphan-head" }, h("strong", {}, `${c.law ?? ""} ${c.ref ?? c.unitId ?? ""}`), " ",
+              h("span", { class: "muted" }, c.kind ? BLOCK_KIND_NAMES[c.kind] ?? c.kind : HOLE_CAT_NAMES[c.cat] ?? c.cat ?? "")),
+            h("p", {}, c.answer ?? ""),
+            h("p", { class: "muted small" },
+              `最後に解いた日 ${String(c.lastAnsweredAt ?? "").slice(0, 10)}　段階 ${c.stage}　記録時の改正ID ${c.revisionId ?? "不明"}`))))
+          : h("p", {}, "ありません。"))),
+  );
+}
+
+// ---------------------------------------------------------------- 学習記録の管理（書き出し・読み込み・すべて消す）
+
+async function recordsSection(root, data) {
+  const stores = Object.fromEntries(await Promise.all(STORE_NAMES.map(async (n) => [n, await db.getAll(n)])));
+  const countText = (counts) => `解答の記録 ${counts.attempts} 件・復習の状態 ${counts.cards} か所・`
+    + `出題中のセッション ${counts.sessions} 件・設定 ${counts.settings} 件`;
+  const counts = Object.fromEntries(STORE_NAMES.map((n) => [n, stores[n].length]));
+  const panel = h("div", { class: "records-panel" });          // 読み込み・消すときの確認を出す場所
+  const done = (text, ok = true) => renderData(root, data, { text, ok });
+
+  // ---- 書き出し：JSON ファイルとして保存する（スマホではダウンロードのフォルダに入る）
+  const exportRecords = () => {
+    const backup = buildBackup(stores, data.law, isoWithOffset());
+    const blob = new Blob([JSON.stringify(backup)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = h("a", { href: url, download: backupFileName() });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    panel.replaceChildren(h("p", { class: "data-flash ok" },
+      `書き出しました：${a.download}（${Math.ceil(blob.size / 1024)} KB）。ダウンロードのフォルダを確かめてください。`));
+  };
+
+  // ---- 読み込み：ファイルを確かめ、件数を見せてから、いまの記録と置き換える
+  const fileInput = h("input", { type: "file", accept: ".json,application/json", class: "visually-hidden",
+    "aria-label": "読み込むファイル", onchange: async (e) => {
+      const file = e.target.files[0];
+      e.target.value = "";
+      if (!file) return;
+      const result = validateBackup(await file.text());
+      if (!result.ok) {
+        panel.replaceChildren(h("div", { class: "confirm-box ng" }, h("p", {}, "このファイルは読み込めません。"),
+          h("ul", {}, result.errors.map((x) => h("li", {}, x)))));
+        return;
+      }
+      const sm = result.summary;
+      const otherVersion = sm.revisionId !== data.law.revisionId;
+      panel.replaceChildren(h("div", { class: "confirm-box" },
+        h("p", {}, h("strong", {}, file.name)),
+        h("p", { class: "small" }, `書き出した日時 ${String(sm.exportedAt).slice(0, 16).replace("T", " ")}　${sm.law}`),
+        h("p", {}, `このファイルの記録：${countText(sm.counts)}`),
+        h("p", { class: "warn small" }, `いまの記録（${countText(counts)}）は消えて、このファイルの記録に置き換わります。`),
+        otherVersion ? h("p", { class: "muted small" },
+          "条文データの版が、書き出したときと違います。対応する穴がない記録は「対応する穴がなくなった履歴」として残ります。") : null,
+        h("div", { class: "confirm-actions" },
+          h("button", { class: "danger", onclick: async () => {
+            await db.replaceStores(result.backup.stores);
+            done(`読み込みました（${countText(sm.counts)}）。`);
+          } }, "置き換えて読み込む"),
+          h("button", { onclick: () => panel.replaceChildren() }, "やめる"))));
+    } });
+
+  // ---- すべて消す：件数を見せて確かめてから消す
+  const confirmReset = () => {
+    const resetSettings = h("input", { type: "checkbox" });
+    panel.replaceChildren(h("div", { class: "confirm-box" },
+      h("p", {}, h("strong", {}, "学習記録をすべて消します。")),
+      h("p", {}, `消すもの：解答の記録 ${counts.attempts} 件・復習の状態 ${counts.cards} か所・出題中のセッション ${counts.sessions} 件`),
+      h("label", { class: "opt" }, resetSettings, "出題の設定も既定に戻す"),
+      h("p", { class: "warn small" }, "消した記録は元に戻せません。必要なら、先に「書き出す」でバックアップを取ってください。"),
+      h("div", { class: "confirm-actions" },
+        h("button", { class: "danger", onclick: async () => {
+          await db.replaceStores({ attempts: [], cards: [], sessions: [], ...(resetSettings.checked ? { settings: [] } : {}) });
+          done(resetSettings.checked ? "学習記録と出題の設定を消しました。" : "学習記録を消しました（出題の設定は残しています）。");
+        } }, "消す"),
+        h("button", { onclick: () => panel.replaceChildren() }, "やめる"))));
+  };
+
+  return h("section", {}, h("h2", {}, "学習記録の管理"),
+    h("p", { class: "small" }, `いまの記録：${countText(counts)}`),
+    h("p", { class: "muted small" }, "学習記録はこのブラウザの中だけにあります。機種変更やブラウザのデータ削除に備えて、ときどき書き出してください。"),
+    h("div", { class: "records-actions" },
+      h("button", { onclick: exportRecords }, "書き出す（バックアップ）"),
+      h("button", { onclick: () => fileInput.click() }, "読み込む"),
+      h("button", { class: "danger-outline", onclick: confirmReset }, "すべて消す")),
+    fileInput,
+    panel);
+}

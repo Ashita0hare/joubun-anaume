@@ -1,0 +1,282 @@
+/* 画面 7 条文閲覧。すべてのセレクタを .viewer（この画面の外枠）から始める。 */
+
+/* ---------------------------------------------------------------- 画面の配置（PC：左に検索と一覧、中央に条文、右に表示設定と詳細） */
+.viewer {
+  display: grid;
+  grid-template-columns: 260px minmax(0, 1fr) 300px;
+  grid-template-rows: auto auto minmax(0, 1fr);
+  grid-template-areas: "top top top" "search main panel" "side main panel";
+  height: 100vh;
+}
+/* スマホ用の部品（PC では使わない） */
+.viewer .menu-button, .viewer .drawer-head, .viewer .sheet-head, .viewer .bottom-bar, .viewer .backdrop, .viewer .law-info-sheet { display: none; }
+.viewer .topbar {
+  grid-area: top;
+  display: flex;
+  align-items: baseline;
+  gap: 16px;
+  padding: 10px 16px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+.viewer .topbar h1 { margin: 0; font-size: 18px; }
+.viewer .law-info { margin: 0; color: var(--muted); font-size: 13px; }
+.viewer .home-link { color: var(--accent); text-decoration: none; font-size: 14px; }
+
+.viewer .panel, .viewer .article-view { overflow-y: auto; }
+/* 左の欄：検索と絞り込みは上に固定し、条の一覧だけをスクロールさせる */
+.viewer .sidebar {
+  grid-area: side;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 0 12px;
+  border-right: 1px solid var(--line);
+  background: var(--surface);
+}
+.viewer .search-bar {
+  grid-area: search;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 12px 12px 0;
+  border-right: 1px solid var(--line);
+  background: var(--surface);
+}
+.viewer .search-bar input { flex: 1; min-width: 0; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; font: inherit;
+  background: var(--bg); color: var(--text); }
+.viewer .search-bar .search-message { flex-basis: 100%; }
+.viewer .article-list { position: relative; flex: 1; min-height: 0; overflow-y: auto; padding-bottom: 12px; }
+.viewer .article-view { grid-area: main; padding: 16px 28px 48px; }
+.viewer .panel { grid-area: panel; padding: 12px 16px; border-left: 1px solid var(--line); background: var(--surface); }
+.viewer .panel h2 { font-size: 14px; margin: 14px 0 6px; }
+.viewer .panel section:first-child h2 { margin-top: 0; }
+
+/* ---------------------------------------------------------------- 一覧・検索・絞り込み */
+.viewer button, .viewer select {
+  font: inherit;
+  padding: 5px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+}
+.viewer button:disabled { opacity: .45; cursor: default; }
+.viewer .search-message { color: var(--problem); font-size: 12px; margin: 4px 0; min-height: 1em; }
+.viewer .filter { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.viewer .filter select { flex: 1; min-width: 0; }
+.viewer .filter-count { color: var(--muted); font-size: 12px; white-space: nowrap; }
+
+.viewer .article-list h3 { font-size: 12px; color: var(--muted); margin: 14px 0 4px; font-weight: 600; }
+.viewer .article-list h4 { font-size: 12px; color: var(--muted); margin: 8px 0 2px 8px; font-weight: 500; }
+.viewer .article-list a {
+  display: block;
+  padding: 3px 8px;
+  border-radius: 5px;
+  color: var(--text);
+  text-decoration: none;
+  font-size: 14px;
+}
+.viewer .article-list a small { color: var(--muted); margin-left: 6px; font-size: 11px; }
+.viewer .article-list a:hover { background: var(--bg); }
+.viewer .article-list a.current { background: var(--accent); color: #fff; }
+.viewer .article-list a.current small { color: #dfe7fb; }
+
+/* ---------------------------------------------------------------- 条の表示 */
+.viewer .pager { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 13px; }
+.viewer .article-title { font-size: 20px; margin: 16px 0 2px; }
+.viewer .article-title .caption { font-size: 15px; color: var(--muted); font-weight: 500; }
+.viewer .path { margin: 0 0 14px; font-size: 13px; }
+
+.viewer .unit {
+  display: grid;
+  grid-template-columns: 7.5em minmax(0, 1fr);
+  gap: 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+.viewer .unit-ref { color: var(--muted); font-size: 13px; padding-top: 4px; cursor: help; }
+.viewer .unit-text { line-height: 2.5; font-size: 16px; }
+.viewer .unit.kind-item .unit-text { padding-left: 1.5em; }
+.viewer .unit.kind-tableRow .unit-text { padding-left: 1.5em; }
+.viewer .unit.kind-subitem1 .unit-text, .viewer .unit.kind-subitem2 .unit-text, .viewer .unit.kind-subitem3 .unit-text { padding-left: 3em; }
+.viewer .summary { border-top: 1px solid var(--line); padding-top: 10px; font-size: 13px; }
+
+.viewer .problems {
+  border: 2px solid var(--problem);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin: 8px 0 12px;
+  color: var(--problem);
+}
+.viewer .problems ul { margin: 4px 0 0; padding-left: 1.2em; }
+
+/* ---------------------------------------------------------------- 範囲の表示（文の所在・かっこ書き・穴） */
+.viewer .ann { cursor: pointer; border-radius: 2px; }
+.viewer .ann.selected { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* ラベルは ::before で付ける（文字としては入らないので、コピーや文字の比較に影響しない） */
+.viewer.opt-badges .ann[data-badge]::before {
+  content: attr(data-badge);
+  display: inline-block;
+  margin-right: 2px;
+  padding: 0 4px;
+  border-radius: 3px;
+  font-size: 10.5px;
+  line-height: 1.6;
+  vertical-align: 2px;
+  color: var(--badge-text, #fff);
+  background: var(--badge, var(--muted));
+  font-weight: 500;
+  text-indent: 0;
+}
+
+/* 文の所在 */
+.viewer .sent.loc-main { --badge: var(--loc-main); }
+.viewer .sent.loc-proviso { --badge: var(--loc-proviso); }
+.viewer .sent.loc-latter { --badge: var(--loc-latter); }
+.viewer.opt-locColor .sent.loc-proviso { background: var(--loc-proviso-bg); }
+.viewer.opt-locColor .sent.loc-latter { background: var(--loc-latter-bg); }
+.viewer.opt-badges:not(.opt-locColor) .sent::before { display: none; }
+
+/* かっこ書き：分類ごとの色。下線の段（外側ほど下）で入れ子の深さを表す */
+.viewer .paren.k-exclude { --k: var(--k-exclude); }
+.viewer .paren.k-include { --k: var(--k-include); }
+.viewer .paren.k-limit { --k: var(--k-limit); }
+.viewer .paren.k-define { --k: var(--k-define); }
+.viewer .paren.k-other { --k: var(--k-other); }
+.viewer .paren.k-lawnum { --k: var(--k-lawnum); }
+.viewer .paren { --badge: var(--k); }
+.viewer.opt-parenColor .paren {
+  background: color-mix(in srgb, var(--k) 9%, transparent);
+  border-bottom: 2px solid var(--k);
+}
+.viewer.opt-parenColor .paren.d1 { padding-bottom: 7px; }
+.viewer.opt-parenColor .paren.d2 { padding-bottom: 4px; }
+.viewer.opt-parenColor .paren.d3 { padding-bottom: 1px; }
+.viewer.opt-parenColor .paren.block { border-bottom-width: 3px; }
+.viewer.opt-badges .paren.block[data-badge]::before { content: "◆" attr(data-badge); font-weight: 700; }
+.viewer.opt-badges:not(.opt-parenColor) .paren::before { display: none; }
+.viewer.opt-hideParens .paren { display: none; }
+
+/* 穴：語句穴は点線、ブロック穴は実線。色はカテゴリごと */
+.viewer .hole { --h: var(--hole); --badge: var(--h); }
+.viewer .hole.cat-person { --h: #1e88e5; }
+.viewer .hole.cat-proc { --h: #8e24aa; }
+.viewer .hole.cat-object { --h: #00897b; }
+.viewer .hole.cat-origin { --h: #f4511e; }
+.viewer .hole.cat-period { --h: #e53935; }
+.viewer .hole.cat-law { --h: #6d4c41; }
+.viewer .hole.cat-timing { --h: #c0ca33; }
+.viewer .hole.cat-effect { --h: #fb8c00; }
+.viewer .hole.cat-ref { --h: #757575; }
+.viewer .hole.cat-parenEnd { --h: #3949ab; }
+.viewer .hole.block-hole { --h: var(--hole); }
+.viewer.opt-holes .hole { outline: 1.5px dashed var(--h); outline-offset: 1px; }
+.viewer.opt-holes .hole.block-hole { outline: 2px solid var(--h); outline-offset: 3px; }
+.viewer.opt-holes .hole.dim { outline-color: transparent; }
+.viewer.opt-holes .hole.block-hole.dim::before { display: none; }
+.viewer.opt-badges:not(.opt-holes) .hole::before { display: none; }
+.viewer .hole-filter { display: flex; align-items: center; gap: 6px; font-size: 13px; margin-top: 8px; }
+.viewer .hole-filter select { flex: 1; min-width: 0; font-size: 13px; }
+
+/* 範囲が交差していて切り分けたもの */
+.viewer .ann.cut { outline: 2px dashed var(--problem); }
+
+/* ---------------------------------------------------------------- 右の欄：表示の切り替え・凡例・詳細 */
+.viewer .toggle { display: flex; align-items: flex-start; gap: 6px; font-size: 13px; margin: 4px 0; cursor: pointer; }
+.viewer .toggle.disabled { color: var(--muted); cursor: default; }
+.viewer .legend p { margin: 8px 0 4px; font-size: 13px; }
+.viewer .legend-row { display: flex; flex-wrap: wrap; gap: 6px 10px; line-height: 2.4; font-size: 13px; }
+.viewer .legend .ann { cursor: default; }
+.viewer .detail dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; margin: 0; font-size: 13px; }
+.viewer .detail dt { color: var(--muted); }
+.viewer .detail dd { margin: 0; word-break: break-all; }
+.viewer .detail-text {
+  margin-top: 10px;
+  padding: 8px;
+  background: var(--bg);
+  border-radius: 6px;
+  font-size: 14px;
+  line-height: 1.8;
+}
+
+/* ---------------------------------------------------------------- スマホ（幅が狭い画面）：1 列
+   上：≡（条の一覧）・ホーム・題名、その下に検索欄。条の一覧は左から出る引き出し。
+   表示・凡例と詳細は画面下から出るパネル。前後の条の移動と「表示・凡例」は画面下のボタン（親指で届く位置） */
+@media (max-width: 900px) {
+  .viewer {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto minmax(0, 1fr);
+    grid-template-areas: "top" "search" "main";
+    height: 100vh;
+    height: 100dvh;
+    overflow: hidden;
+  }
+  .viewer .topbar { align-items: center; gap: 10px; padding: 6px 10px; }
+  .viewer .topbar h1 { font-size: 16px; }
+  .viewer .law-info { display: none; }
+  .viewer .law-info-sheet { display: block; margin-top: 12px; }
+  .viewer .menu-button { display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px;
+    font-size: 22px; padding: 0; }
+  .viewer .home-link { padding: 10px 4px; }
+  .viewer .search-bar { padding: 8px 10px; border-right: none; border-bottom: 1px solid var(--line); }
+  .viewer .search-bar input, .viewer .search-bar button { min-height: 40px; font-size: 16px; }   /* 16px 未満だと入力時に画面が拡大される */
+  .viewer .search-bar .search-message:empty { display: none; }
+
+  .viewer .article-view { padding: 12px 14px calc(84px + env(safe-area-inset-bottom)); overflow-x: hidden; }
+  .viewer .pager { display: none; }                         /* 前後の移動は画面下のボタン */
+  .viewer .article-title { font-size: 18px; margin-top: 4px; }
+  .viewer .unit { grid-template-columns: minmax(0, 1fr); gap: 0; padding: 8px 0; }
+  .viewer .unit-ref { padding-top: 0; font-size: 12px; }
+  .viewer .unit-text { font-size: 16px; line-height: 2.4; overflow-wrap: anywhere; }
+  .viewer .unit.kind-item .unit-text, .viewer .unit.kind-tableRow .unit-text { padding-left: 1em; }
+  .viewer .unit.kind-subitem1 .unit-text, .viewer .unit.kind-subitem2 .unit-text, .viewer .unit.kind-subitem3 .unit-text { padding-left: 2em; }
+
+  /* 条の一覧：左から出る引き出し */
+  .viewer .sidebar {
+    position: fixed; top: 0; bottom: 0; left: 0; z-index: 30;
+    width: min(86vw, 340px); padding: 0 12px;
+    border-right: 1px solid var(--line);
+    box-shadow: 4px 0 16px rgba(0, 0, 0, .25);
+    transform: translateX(-105%); transition: transform .2s ease;
+  }
+  .viewer.drawer-open .sidebar { transform: none; }
+  .viewer .drawer-head { display: flex; align-items: center; justify-content: space-between; padding: 8px 0; font-weight: 600; }
+  .viewer .article-list a { padding: 12px 8px; font-size: 15px; }      /* 指で押しやすい高さ（44px 以上） */
+
+  /* 表示・凡例と詳細：画面下から出るパネル */
+  .viewer .panel {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 30;
+    max-height: 72vh; max-height: 72dvh; overflow-y: auto;
+    padding: 0 16px calc(16px + env(safe-area-inset-bottom));
+    border-left: none; border-top: 1px solid var(--line); border-radius: 14px 14px 0 0;
+    box-shadow: 0 -4px 16px rgba(0, 0, 0, .25);
+    transform: translateY(105%); transition: transform .2s ease;
+  }
+  .viewer.sheet-settings .panel, .viewer.sheet-detail .panel { transform: none; }
+  .viewer.sheet-settings .panel-detail, .viewer.sheet-detail .panel-settings { display: none; }
+  .viewer .panel-detail > h2 { display: none; }               /* パネルの見出し「詳細」と重なるので */
+  .viewer .sheet-head {
+    display: flex; align-items: center; justify-content: space-between;
+    position: sticky; top: 0; z-index: 1; padding: 10px 0; background: var(--surface); font-weight: 600;
+  }
+  .viewer .panel section:first-of-type h2 { margin-top: 0; }
+  .viewer .toggle { min-height: 36px; align-items: center; font-size: 14px; }
+  .viewer .hole-filter select { min-height: 40px; font-size: 15px; }
+
+  .viewer .close-button { width: 44px; height: 44px; font-size: 22px; padding: 0; }
+  .viewer .backdrop { position: fixed; inset: 0; z-index: 20; background: rgba(0, 0, 0, .45); }
+  .viewer.drawer-open .backdrop, .viewer.sheet-settings .backdrop, .viewer.sheet-detail .backdrop { display: block; }
+
+  /* 画面下のボタン */
+  .viewer .bottom-bar {
+    display: grid; grid-template-columns: 1fr 1.2fr 1fr; gap: 8px;
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 10;
+    padding: 8px 10px calc(8px + env(safe-area-inset-bottom));
+    background: var(--surface); border-top: 1px solid var(--line);
+  }
+  .viewer .bottom-bar button { min-height: 48px; font-size: 15px; border-radius: 10px; }
+  .viewer .bottom-bar .primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+}

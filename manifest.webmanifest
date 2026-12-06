@@ -1,0 +1,17 @@
+{
+  "name": "条文穴埋め（弁理士試験・特許法）",
+  "short_name": "条文穴埋め",
+  "description": "特許法の条文を、穴埋めと並べ替えで覚えるアプリ（オフラインで使えます）",
+  "lang": "ja",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#15171a",
+  "theme_color": "#1d2024",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

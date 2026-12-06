@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="app-version" content="ea8dbfde1e" data-built="2026-12-06">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- 明るい配色と暗い配色の両方を用意している（ブラウザに自動で色を反転させない） -->
+  <meta name="color-scheme" content="light dark">
+  <title>条文穴埋め</title>
+  <!-- 「ホーム画面に追加」で、アプリとして起動できるようにする -->
+  <link rel="manifest" href="manifest.webmanifest">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#1d2024">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <!-- 見た目は画面ごとのファイルに分け、各ファイルのセレクタはその画面の外枠から始める（README「画面を作るときのルール」） -->
+  <link rel="stylesheet" href="css/base.css">
+  <link rel="stylesheet" href="css/viewer.css">
+  <link rel="stylesheet" href="css/screen-common.css">
+  <link rel="stylesheet" href="css/screen-home.css">
+  <link rel="stylesheet" href="css/screen-setup.css">
+  <link rel="stylesheet" href="css/screen-quiz.css">
+  <link rel="stylesheet" href="css/screen-result.css">
+  <link rel="stylesheet" href="css/screen-data.css">
+  <script>
+    // アプリの部品（JavaScript）を読み込めずに起動できなかったとき、「読み込んでいます…」のまま止まらないよう案内を出す。
+    // 更新の直後にブラウザが古いファイルを使い回した場合などに起きる。
+    window.addEventListener("error", (event) => {
+      if (window.appStarted) return;
+      const box = document.querySelector("#app .loading");
+      if (box) {
+        box.className = "load-error";
+        box.textContent = "画面を読み込めませんでした。再読み込みしてください（PC は Ctrl+F5）。"
+          + "スマホでは、アプリを閉じてから開き直すと新しい版に切り替わることがあります。"
+          + "直らないときは、ブラウザの閲覧データ（キャッシュ）を削除してください。（" + (event.message || "読み込みエラー") + "）";
+      }
+    });
+  </script>
+  <script type="module" src="js/main.js"></script>
+</head>
+<body>
+  <div id="app">
+    <p class="loading">条文データを読み込んでいます…</p>
+  </div>
+  <noscript>このアプリを使うには JavaScript を有効にしてください。</noscript>
+</body>
+</html>

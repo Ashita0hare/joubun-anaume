@@ -1,0 +1,105 @@
+// ⑤ 復習のしくみ（間隔反復。Leitner 方式）。画面に依存しないので node でテストできる。
+//   - 穴ごとに「段階」と「次の復習日」を持つ（IndexedDB の cards。1 件 = 1 つの穴）
+//   - 段階ごとの間隔：段階1 = 1日、2 = 3日、3 = 7日、4 = 14日、5 = 30日
+//   - ○：段階を 1 つ進める（最大 5）／△：段階を据え置き、同じ間隔でもう一度／×：段階 1（1 日後）に戻す
+//     選択式・入力式・並べ替えは、正解を○、不正解を×とする
+//   - 出題：期限の来た穴を先に（期限の古い順）。同じ語（group）の穴が重なったら 1 つだけ出し、残りは翌日に回す。
+//     残りの枠は、まだ解いたことのない穴を「カテゴリ → 語 → 穴」で選ぶ
+//   - 日付は端末の日付（日本時間）で扱い、"YYYY-MM-DD" の文字列で持つ
+
+import { pickQuestions } from "./quiz.js";
+
+export const INTERVALS = [1, 3, 7, 14, 30];        // 段階 1〜5 の間隔（日）
+export const MAX_STAGE = INTERVALS.length;
+export const RANGES = { normal: "復習＋新しい穴", due: "今日の復習だけ", weak: "苦手な穴だけ" };
+
+const pad = (n) => String(n).padStart(2, "0");
+
+/** 端末の日付（"YYYY-MM-DD"）。 */
+export function localDate(date = new Date()) {
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+/** 日付に日数を足す（"YYYY-MM-DD" → "YYYY-MM-DD"）。 */
+export function addDays(dateStr, days) {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  const t = new Date(Date.UTC(y, m - 1, d + days));
+  return `${t.getUTCFullYear()}-${pad(t.getUTCMonth() + 1)}-${pad(t.getUTCDate())}`;
+}
+
+/** 2 つの日付の差（日数）。 */
+export function daysBetween(from, to) {
+  const ms = (s) => { const [y, m, d] = s.split("-").map(Number); return Date.UTC(y, m - 1, d); };
+  return Math.round((ms(to) - ms(from)) / 86400000);
+}
+
+/** 解答を ○（o）・△（d）・×（x）にする。 */
+export function gradeOf(result) {
+  if (result.self) return result.self;
+  return result.correct ? "o" : "x";
+}
+
+/**
+ * 解答を反映した後の段階と次の復習日。card は前回までの状態（初めてなら null）。
+ * 戻り値は card に上書きする項目 { stage, due, reviews, lapses, lastResult }。
+ */
+export function applyAnswer(card, grade, today) {
+  const stage = card?.stage ?? 0;                  // 0 = まだ解いたことがない
+  let next;
+  if (grade === "o") next = Math.min(stage + 1, MAX_STAGE);
+  else if (grade === "d") next = Math.max(stage, 1);   // 据え置き（初めてなら段階 1）
+  else next = 1;
+  return {
+    stage: next,
+    due: addDays(today, INTERVALS[next - 1]),
+    reviews: (card?.reviews ?? 0) + 1,
+    lapses: (card?.lapses ?? 0) + (grade === "x" ? 1 : 0),
+    lastResult: grade,
+  };
+}
+
+export const isDue = (card, today) => !!card && card.due <= today;
+
+/** 苦手な穴：最後の結果が × か △、または これまでに × が 2 回以上。 */
+export const isWeak = (card) => !!card && (card.lastResult === "x" || card.lastResult === "d" || (card.lapses ?? 0) >= 2);
+
+/**
+ * 1 セッション分の問題を決める。
+ *   eligible：設定に合う穴 [{hole, unit, article, articleIndex}]、cards：穴ID → card の Map
+ *   range："normal"（期限の来た復習 → 残りは新しい穴）／"due"（期限の来た復習だけ）／"weak"（苦手な穴だけ）
+ * 戻り値 { questions, review: 復習の問題数, bury: 翌日に回す穴ID の配列 }
+ */
+export function planSession(eligible, cards, settings, rng, today, size = 10) {
+  const range = settings.range ?? "normal";
+  if (range === "weak") {
+    const weak = eligible.filter((e) => isWeak(cards.get(e.hole.id)));
+    return { questions: pickQuestions(weak, settings, rng, size), review: 0, bury: [] };
+  }
+  // 期限の来た穴（期限の古い順、同じなら段階の低い順）。同じ語は 1 つだけ出し、残りは翌日に回す
+  const due = eligible.filter((e) => isDue(cards.get(e.hole.id), today))
+    .sort((a, b) => cards.get(a.hole.id).due.localeCompare(cards.get(b.hole.id).due)
+      || cards.get(a.hole.id).stage - cards.get(b.hole.id).stage || a.hole.id.localeCompare(b.hole.id));
+  const used = new Set();
+  const questions = [];
+  const bury = [];
+  for (const e of due) {
+    if (used.has(e.hole.group)) {
+      bury.push(e.hole.id);
+      continue;
+    }
+    if (questions.length >= size) continue;      // 枠からあふれた穴は、期限のまま（翌日以降に出る）
+    used.add(e.hole.group);
+    questions.push({ unitId: e.unit.id, articleIndex: e.articleIndex, holeIds: [e.hole.id], review: true });
+  }
+  const review = questions.length;
+  if (range === "normal" && questions.length < size) {
+    const fresh = eligible.filter((e) => !cards.has(e.hole.id));
+    questions.push(...pickQuestions(fresh, settings, rng, size - questions.length, used));
+  }
+  return { questions, review, bury };
+}
+
+/** 対応する穴が条文データにない履歴（孤児）。設計書 3.6。 */
+export function orphanCards(cards, holeIds) {
+  return [...cards].filter((c) => !holeIds.has(c.holeId));
+}
