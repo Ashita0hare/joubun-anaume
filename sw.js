@@ -6,7 +6,7 @@
 //   一式そろって中身（SHA-256）が合ったときだけ新しい版として準備し、合わなければ準備をやめる（次に開いたときにやり直す）。
 // - 新しい版の準備ができても、すぐには切り替えない。画面の「更新する」を押したときに切り替え、古い版の保存領域を消す。
 
-const VERSION = "b0f2e729f6";
+const VERSION = "5e3230f978";
 const REVISION = "334AC0000000121_20260624_508AC0000000046";
 const FILES = [
   ["css/base.css", "02cca12c836360d5e93e6e2cf0a2e694407c12ed5da581cad9b27dc3156e9b03"],
@@ -22,16 +22,16 @@ const FILES = [
   ["icons/icon-192.png", "a02b7ccb00dc1c555959363ba7c01d323005f977fa1f2af0906ef0a8586aaf2a"],
   ["icons/icon-512.png", "aaccfad42924cb52fb2224ef747ce524273cf560d5d116623668688677a9809f"],
   ["icons/icon-maskable-512.png", "d28c4241d19a8573ddfd788077817086ae33f1b8930b5331346bac1792856807"],
-  ["index.html", "2b4a75042e60ee182d4989105c3b5f4febea7d8c07db68eb6811100f623019a1"],
+  ["index.html", "86229c39627d76ca60ca189ebd602f06743028d2f59ffb1a951745df9cb325f1"],
   ["js/annotate.js", "4c73827272bdef1c6c49d7f0ba02bc4e40de776c8439321d790bad2f6d5db825"],
-  ["js/backup.js", "d52ae5d5828a6c189ab14022814c2abf0c221b2df02d148802ae658c253160b2"],
+  ["js/backup.js", "13369e8c136c0dd78b4ce4c38eac35f78482e9bec4a2afe684038e5ca555bcf2"],
   ["js/data.js", "44ec230050a9814482a08e29a7df092db139c7cfc5e7eebc627620b13c75771b"],
   ["js/db.js", "113229f59f27b44d4e60d382200b1bd27049f8db1e0957131436dc20430993e6"],
   ["js/main.js", "20be501cf054d67f889458eabbf03b7389a53153700e1383b2c0f0814fa531c0"],
   ["js/normalize.js", "c31b974426a3deecf46328e43c7266912766b2b66101348fa66213e88b861b49"],
   ["js/quiz-screen.js", "ee4b45804721b5f6e1fafe58001b80d3df9b30184b667cac8fc428a935d843af"],
   ["js/quiz.js", "86cdf0f30ffdf1d589525f0991d9084ee22fccbf8b7eb16e5a04ef482f462a55"],
-  ["js/screens.js", "4e8856422d0c8b92c6c5b4d30874f586869504108ec564387c34d01e934d4c4b"],
+  ["js/screens.js", "15750b0cedbe2253253db620d23f4a7b8f6f9e1799babc535dab16e1aa5a8740"],
   ["js/session.js", "eb8d895f6acd0e73ca3a65920dc6c77a104d3a88fc170fb52a5ed29af81e1d1a"],
   ["js/srs.js", "6bef0cc91ee795e19137727a17d5b5d618fcfcd287d2ff45967eb7aba632c3fe"],
   ["js/storage.js", "a8ad4b2d43d658be447657886100faea06eb8e2e1606e721cbdc6c4f4556027d"],

@@ -9,7 +9,8 @@ import {
 } from "./session.js";
 import { INTERVALS, RANGES, daysBetween, localDate } from "./srs.js";
 import {
-  STORE_NAMES, backupFileName, backupStatus, buildBackup, storesToRestore, validateBackup,
+  BACKUP_ACCEPT, STORE_NAMES, backupFileName, backupStatus, buildBackup, shareableFile, storesToRestore, validateBackup,
+  withBackupTime,
 } from "./backup.js";
 import { persistence, requestPersistenceAgain, usageMB } from "./storage.js";
 import { appBar, h } from "./ui.js";
@@ -286,6 +287,8 @@ async function recordsSection(root, data) {
   const done = (text, ok = true) => renderData(root, data, { text, ok });
   const backup = await loadBackupState();
   const exportHere = async () => renderData(root, data, await exportRecords(data));
+  const downloadHere = async () => renderData(root, data, await exportRecords(data, { share: false }));
+  const shareable = canShareBackup();
   const askAgain = async () => {
     const granted = await requestPersistenceAgain();
     done(granted ? "「消されにくい保存」が許可されました。"
@@ -293,7 +296,7 @@ async function recordsSection(root, data) {
   };
 
   // ---- 読み込み：ファイルを確かめ、件数を見せてから、いまの記録と置き換える
-  const fileInput = h("input", { type: "file", accept: ".json,application/json", class: "visually-hidden",
+  const fileInput = h("input", { type: "file", accept: BACKUP_ACCEPT, class: "visually-hidden",
     "aria-label": "読み込むファイル", onchange: async (e) => {
       const file = e.target.files[0];
       e.target.value = "";
@@ -348,8 +351,11 @@ async function recordsSection(root, data) {
     backup.persisted === false ? h("button", { class: "wide", onclick: askAgain }, "もう一度申請する") : null,
     backupNotice(backup),
     h("p", { class: "muted small" }, "学習記録はこのブラウザの中だけにあります。「消されにくい保存」でも、ブラウザのデータ削除・アンインストール・機種変更では消えるので、ときどき書き出してください。"),
+    shareable ? h("p", { class: "muted small" }, "「書き出す」を押すと共有メニューが開きます。"
+      + "Google ドライブなどを選ぶと、スマホをなくしても記録を戻せます（読み込むときは、そのファイルを選びます）。") : null,
     h("div", { class: "records-actions" },
       h("button", { onclick: exportHere }, "書き出す（バックアップ）"),
+      shareable ? h("button", { class: "link", onclick: downloadHere }, "共有せずに、この端末に保存する（ダウンロード）") : null,
       h("button", { onclick: () => fileInput.click() }, "読み込む"),
       h("button", { class: "danger-outline", onclick: confirmReset }, "すべて消す")),
     fileInput,
@@ -397,20 +403,41 @@ function backupNotice(state, onExport = null) {
     onExport ? h("button", { class: state.strong ? "primary wide" : "wide", onclick: onExport }, "書き出す（バックアップ）") : null);
 }
 
+/** スマホで、共有メニュー（Google ドライブなど）にファイルを渡せるか。 */
+const canShareBackup = () => shareableFile("{}", backupFileName(), navigator) !== null;
+
 /**
- * 学習記録を JSON ファイルに書き出す（スマホではダウンロードのフォルダに入る）。設計書 6.3。
- * 押した日時を最終バックアップとして設定に入れてから書き出すので、ファイルの設定にも入る。戻り値は画面に出すお知らせ。
+ * 学習記録を書き出す。設計書 6.3・6.5。戻り値は画面に出すお知らせ { ok, text }。
+ *   - スマホで共有できるときは、共有メニュー（Google ドライブなど）にファイルを渡す。
+ *     共有先を選んだら最終バックアップを記録する。共有をやめたときは記録しない
+ *   - それ以外（PC・共有できないブラウザ・share: false）は、ダウンロードのフォルダに保存する。押した時点で記録する
+ *   - 最終バックアップの日時は、ファイルの中の設定にも入れる（読み込んだあとも残る）
  */
-async function exportRecords(data) {
+async function exportRecords(data, { share = true } = {}) {
   const at = isoWithOffset();
-  await db.setSetting("lastBackupAt", at);
   const stores = Object.fromEntries(await Promise.all(STORE_NAMES.map(async (n) => [n, await db.getAll(n)])));
-  const blob = new Blob([JSON.stringify(buildBackup(stores, data.law, at))], { type: "application/json" });
-  const url = URL.createObjectURL(blob);
-  const a = h("a", { href: url, download: backupFileName() });
+  const json = JSON.stringify(buildBackup(withBackupTime(stores, at), data.law, at));
+  const name = backupFileName();
+  const kb = Math.ceil(new Blob([json]).size / 1024);
+  const file = share ? shareableFile(json, name, navigator) : null;
+  let shareFailed = false;
+  if (file) {
+    try {
+      await navigator.share({ files: [file], title: "条文穴埋めの学習記録" });
+      await db.setSetting("lastBackupAt", at);
+      return { ok: true, text: `共有しました：${file.name}（${kb} KB）。共有先（Google ドライブなど）に保存されたか確かめてください。` };
+    } catch (error) {
+      if (error?.name === "AbortError") return { ok: false, text: "共有をやめました（最終バックアップは記録していません）。" };
+      shareFailed = true;            // 共有できなかったときは、ダウンロードにする
+    }
+  }
+  await db.setSetting("lastBackupAt", at);
+  const url = URL.createObjectURL(new Blob([json], { type: "application/json" }));
+  const a = h("a", { href: url, download: name });
   document.body.append(a);
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 10000);
-  return { ok: true, text: `書き出しました：${a.download}（${Math.ceil(blob.size / 1024)} KB）。ダウンロードのフォルダを確かめてください。` };
+  return { ok: true, text: `${shareFailed ? "共有できなかったので、この端末に保存しました：" : "書き出しました："}${name}（${kb} KB）。`
+    + "ダウンロードのフォルダを確かめてください。" };
 }

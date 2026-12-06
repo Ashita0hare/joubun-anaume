@@ -31,10 +31,37 @@ export function buildBackup(stores, law, exportedAt) {
 }
 
 /** ファイル名（例：joubun-anaume-backup-20261206-1005.json）。 */
-export function backupFileName(date = new Date()) {
+export function backupFileName(date = new Date(), ext = "json") {
   const pad = (n) => String(n).padStart(2, "0");
   return `joubun-anaume-backup-${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}`
-    + `-${pad(date.getHours())}${pad(date.getMinutes())}.json`;
+    + `-${pad(date.getHours())}${pad(date.getMinutes())}.${ext}`;
+}
+
+/** 読み込むときに選べるファイル（共有で .txt として保存したものも読める）。 */
+export const BACKUP_ACCEPT = ".json,.txt,application/json,text/plain";
+
+/**
+ * スマホの共有メニュー（Google ドライブなど）に渡すファイル。共有を使わないときは null（ダウンロードにする）。設計書 6.3。
+ *   - スマホ（nav.userAgentData.mobile。ない場合は UA に Android・iPhone・iPad）だけ。PC はダウンロードのほうが扱いやすいため
+ *   - Chrome は共有できるファイルの種類が決まっていて、.json は入っていない（.txt は入っている）。
+ *     しかも Chrome の canShare は種類を確かめない（.exe でも true を返し、実際の共有で断られる）。
+ *     そこで、canShare が種類を確かめるブラウザでだけ .json を試し、それ以外は中身は同じまま .txt（text/plain）にする
+ *   name は .json のファイル名。nav は navigator（テストでは偽物を渡す）
+ */
+export function shareableFile(json, name, nav) {
+  const mobile = nav.userAgentData?.mobile ?? /Android|iPhone|iPad|iPod/i.test(nav.userAgent ?? "");
+  if (!mobile || typeof nav.share !== "function" || typeof nav.canShare !== "function") return null;
+  const can = (file) => {
+    try {
+      return nav.canShare({ files: [file] });
+    } catch {
+      return false;
+    }
+  };
+  const checksType = !can(new File([""], "check.unknown-type", { type: "application/x-unknown-type" }));
+  const asJson = new File([json], name, { type: "application/json" });
+  const asText = new File([json], name.replace(/\.json$/, ".txt"), { type: "text/plain" });
+  return (checksType ? [asJson, asText] : [asText]).find(can) ?? null;
 }
 
 /**
