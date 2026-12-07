@@ -2,19 +2,23 @@
 
 import * as db from "./db.js";
 import { BLOCK_KIND_NAMES, HOLE_CAT_NAMES, LOC_NAMES, PAREN_KIND_NAMES } from "./data.js";
-import { BLOCK_KINDS, MODES, WORD_CATS, defaultSettings } from "./quiz.js";
+import { BLOCK_KINDS, COUNT_CHOICES, MODES, WORD_CATS, defaultSettings } from "./quiz.js";
 import { isGood } from "./quiz-screen.js";
 import {
-  currentSession, eligibleFor, indexData, isoWithOffset, loadSettings, reviewStatus, saveSettings, startSession,
+  candidatesFor, currentSession, indexData, isResumable, isoWithOffset, loadCards, loadSettings, questionsDone,
+  reviewStatus, saveSettings, startSession,
 } from "./session.js";
-import { INTERVALS, RANGES, daysBetween, localDate } from "./srs.js";
+import { INTERVALS, RANGES, daysBetween, localDate, maxQuestions } from "./srs.js";
+import { loadArticleStats, statsRows } from "./stats.js";
 import {
   BACKUP_ACCEPT, STORE_NAMES, backupFileName, backupStatus, buildBackup, shareableFile, storesToRestore, validateBackup,
   withBackupTime,
 } from "./backup.js";
 import { persistence, requestPersistenceAgain, usageMB } from "./storage.js";
-import { appBar, h } from "./ui.js";
+import { appBar, h, present } from "./ui.js";
 import { appVersion, updateNotice, updateStatus } from "./update.js";
+import { weakArticleList } from "./weak.js";
+import { articleIndexOf } from "./weekly.js";
 
 /** 文字サイズの設定を画面に反映する。 */
 export function applyFontSize(settings) {
@@ -29,18 +33,45 @@ function settingsSummary(s) {
   return parts.join("・");
 }
 
-/** 新しいセッションを始めて出題画面へ。出せる穴がなければ message に知らせる。overrides で設定の一部を変える。 */
-async function begin(data, message, overrides = {}) {
+const NO_QUESTION_TEXT = {
+  due: "いまの出題の形・設定で出せる、期限の来た復習はありません。",
+  weak: "苦手な穴（最後に×・△だった穴など）は、いまの設定ではありません。",
+  weakArticles: "苦手条文がないか、いまの出題の形・絞り込みで出せる穴がありません。",
+  normal: "この設定で出題できる穴がありません（解いたことのない穴が残っていないか、絞り込みが狭すぎます）。",
+};
+
+/**
+ * 新しいセッションを始めて出題画面へ。box はお知らせを出す場所（div）。
+ *   overrides：設定の一部を変える（今日の復習・苦手条文・同じ設定でもう一度）。targets：苦手条文の一覧で選んだ条
+ *   - 途中のセッションがあれば、まず画面の中で確かめる（残りの問題が出なくなるため。設計書 5.1）
+ *   - 出せる穴がなければ box に知らせる
+ */
+export async function begin(data, box, overrides = {}, targets = null, force = false) {
+  const current = await currentSession();
+  if (!force && isResumable(current, data)) {
+    const rest = current.questions.length - questionsDone(current);
+    box.replaceChildren(h("div", { class: "confirm-box", role: "status" },
+      h("p", {}, `途中のセッション（${current.index + 1} / ${current.questions.length}問目）があります。`),
+      h("p", { class: "small" }, `新しく始めると、残りの${rest}問は出題されません（答えた分の記録は残ります）。`),
+      h("div", { class: "confirm-actions" },
+        h("button", { class: "primary", onclick: () => begin(data, box, overrides, targets, true) }, "新しく始める"),
+        h("a", { class: "button", href: "#/quiz" }, "続きから"))));
+    return;
+  }
   const settings = await loadSettings();
-  const session = await startSession(data, settings, overrides);
+  const session = await startSession(data, settings, overrides, targets);
   if (!session) {
     const range = overrides.range ?? settings.range ?? "normal";
-    message.textContent = range === "due" ? "いまの出題の形・設定で出せる、期限の来た復習はありません。"
-      : range === "weak" ? "苦手な穴（最後に×・△だった穴など）は、いまの設定ではありません。"
-        : "この設定で出題できる穴がありません（解いたことのない穴が残っていないか、絞り込みが狭すぎます）。";
+    box.replaceChildren(h("p", { class: "warn", role: "status" }, NO_QUESTION_TEXT[range] ?? NO_QUESTION_TEXT.normal));
     return;
   }
   location.hash = location.hash === "#/quiz" ? "#/quiz?" : "#/quiz";
+}
+
+/** この設定で出題できる問題の最大の数（設計書 5.1）。cards：穴ID → card の Map。 */
+function maxFor(data, settings, weakStates, cards) {
+  const { eligible } = candidatesFor(data, settings, weakStates);
+  return maxQuestions(eligible, cards, settings, localDate());
 }
 
 // ---------------------------------------------------------------- ホーム
@@ -49,11 +80,15 @@ export async function renderHome(root, data, flash = null) {
   const settings = await loadSettings();
   applyFontSize(settings);
   const session = await currentSession();
-  const resumable = session && !session.finishedAt && session.revisionId === data.law.revisionId;
+  const resumable = isResumable(session, data);
   const law = data.law;
   const status = await reviewStatus(data);
   const backup = await loadBackupState();
-  const message = h("p", { class: "warn", role: "status" });
+  const weakStates = await loadArticleStats();
+  const weakCount = weakArticleList(weakStates.values(), articleIndexOf(data)).length;
+  const max = maxFor(data, settings, weakStates, new Map(status.cards.map((c) => [c.holeId, c])));
+  const startNote = max === 0 ? "・この設定では出題できる問題がありません" : max < settings.count ? `・この設定では最大${max}問` : "";
+  const message = h("div", { class: "start-message" });
   const exportFromHome = async () => {
     const result = await exportRecords(data);
     renderHome(root, data, result);
@@ -82,10 +117,11 @@ export async function renderHome(root, data, flash = null) {
         resumable ? h("a", { class: "button primary wide", href: "#/quiz" },
           `続きから（${session.index + 1} / ${session.questions.length}問目）`) : null,
         status.due > 0 ? h("button", { class: resumable ? "wide" : "primary wide", onclick: () => begin(data, message, { range: "due" }) },
-          "今日の復習をする", h("small", {}, `${MODES[settings.mode]}・期限の来た穴だけ`)) : null,
+          "今日の復習をする", h("small", {}, `${MODES[settings.mode]}・期限の来た穴を最大${settings.count}問`)) : null,
         h("button", { class: resumable || status.due > 0 ? "wide" : "primary wide", onclick: () => begin(data, message) },
-          "10問を始める", h("small", {}, settingsSummary(settings))),
+          `${settings.count}問を始める`, h("small", {}, settingsSummary(settings) + startNote)),
         h("a", { class: "button wide", href: "#/setup" }, "出題の設定"),
+        h("a", { class: "button wide", href: "#/weak" }, `苦手条文（${weakCount}条）`),
         h("a", { class: "button wide", href: "#/weekly" }, "週次レポート"),
         h("a", { class: "button wide", href: "#/data" }, "設定・データ"),
         h("a", { class: "button wide", href: "#/view/1" }, "条文閲覧（判別結果と穴の確認）"))),
@@ -97,13 +133,28 @@ export async function renderHome(root, data, flash = null) {
 export async function renderSetup(root, data) {
   let settings = await loadSettings();
   applyFontSize(settings);
+  const cards = await loadCards();
+  const weakStates = await loadArticleStats();
+  const today = localDate();
   const holeCount = h("p", { class: "setup-count", role: "status" });
   const rangeError = h("p", { class: "warn small" });
+  const startBox = h("div", { class: "start-message" });
+  const startButton = h("button", { class: "primary wide", onclick: () => begin(data, startBox) });
 
+  // 出題できる最大の問題数を、その場で表示する（設計書 5.1）
   const update = () => {
-    const { eligible, errors } = eligibleFor(data, settings);
+    const { eligible, errors } = candidatesFor(data, settings, weakStates);
     const groups = new Set(eligible.map((e) => e.hole.group));
-    holeCount.textContent = `この設定で出題できる穴：${eligible.length} か所（語 ${groups.size} 種類）`;
+    const max = maxQuestions(eligible, cards, settings, today);
+    holeCount.replaceChildren(...present([
+      h("strong", {}, `この条件で出題できるのは最大 ${max} 問`),
+      max > 0 && max < settings.count
+        ? h("span", { class: "setup-short" }, `設定の${settings.count}問に届かないため、${max}問で終わります`) : null,
+      h("span", {}, `（穴 ${eligible.length.toLocaleString()} か所・語 ${groups.size.toLocaleString()} 種類）`),
+    ]));
+    startButton.textContent = max > 0 ? `この設定で${Math.min(settings.count, max)}問` : "この設定では出題できません";
+    startButton.disabled = max === 0;
+    startBox.replaceChildren();
     rangeError.textContent = errors.length ? `条文の範囲で読めなかった部分：${errors.join("、")}` : "";
     saveSettings(settings);
     applyFontSize(settings);
@@ -124,10 +175,17 @@ export async function renderSetup(root, data) {
       h("main", { class: "setup" },
         h("fieldset", {}, h("legend", {}, "出題の形"),
           ...Object.entries(MODES).map(([k, label]) => radio("mode", k, label, settings.mode, (v) => { settings.mode = v; }))),
+        h("fieldset", {}, h("legend", {}, "1回の問題数"),
+          h("select", { class: "count-select", "aria-label": "1回の問題数",
+            onchange: (e) => { settings.count = Number(e.target.value); update(); } },
+          ...COUNT_CHOICES.map((n) => h("option", { value: n, selected: n === settings.count }, `${n}問`))),
+          h("p", { class: "muted small" }, "1セッションで同じ語は1回までなので、出せる問題が足りないときは、出せる数で終わります。")),
         h("fieldset", {}, h("legend", {}, "出題の範囲"),
           ...Object.entries(RANGES).map(([k, label]) => radio("range", k, label, settings.range ?? "normal", (v) => { settings.range = v; })),
           h("p", { class: "muted small" }, "「復習＋新しい穴」は、期限の来た復習を先に出し、残りを解いたことのない穴で埋めます。"
-            + "苦手な穴は、最後に×か△だった穴と、×が2回以上ある穴です。")),
+            + "苦手な穴（穴単位）は、最後に×か△だった穴と、×が2回以上ある穴で、その穴だけを出します。"
+            + "苦手条文（条文単位）は、これまでの誤答が2回以上の条文で、正解済みの穴も含めて条文ごとに出します"
+            + "（3回続けて正解すると卒業。一覧はホームの「苦手条文」）。")),
         h("fieldset", {}, h("legend", {}, "1問の穴"),
           radio("multi", "one", "1つ", settings.multi ? "many" : "one", () => { settings.multi = false; }),
           radio("multi", "many", "複数（同じ条文から最大3つ）", settings.multi ? "many" : "one", () => { settings.multi = true; })),
@@ -152,6 +210,8 @@ export async function renderSetup(root, data) {
           h("input", { type: "text", class: "answer-input", value: settings.articles, placeholder: "例：29〜39、68、48の3（空欄ならすべて）",
             oninput: (e) => { settings.articles = e.target.value; update(); } }),
           h("p", { class: "muted small" }, "「29-39」は範囲、「48-3」は48条の3として読みます。"),
+          settings.range === "weakArticles"
+            ? h("p", { class: "muted small" }, "苦手条文のときは、条文の範囲は使いません（対象は苦手条文の一覧です）。") : null,
           rangeError),
         h("fieldset", {}, h("legend", {}, "文字の大きさ"),
           radio("font", "small", "小", settings.fontSize, (v) => { settings.fontSize = v; }),
@@ -159,9 +219,7 @@ export async function renderSetup(root, data) {
           radio("font", "large", "大", settings.fontSize, (v) => { settings.fontSize = v; })),
         h("p", { class: "muted small" }, "カテゴリの比重（どのカテゴリをどれくらい出すか）は設計書5章の既定値を使います。"),
         h("button", { class: "link", onclick: () => { settings = defaultSettings(); update(); render(); } }, "既定に戻す")),
-      h("footer", { class: "answer-bar" },
-        holeCount,
-        h("button", { class: "primary wide", onclick: () => begin(data, holeCount) }, "この設定で10問")),
+      h("footer", { class: "answer-bar" }, startBox, holeCount, startButton),
     );
     update();
   };
@@ -186,10 +244,21 @@ export async function renderResult(root, data) {
     ? `○ ${selfCounts.o}　△ ${selfCounts.d}　× ${selfCounts.x}`
     : `${scored.length}問中 ${correct}問 正解`;
 
+  // 出せる問題が足りなかったとき・「ここまでで終える」で終えたとき（設計書 5.1）
+  const done = questionsDone(session);
+  const note = session.endedEarly
+    ? `${done}問で終えました（残りの${session.questions.length - done}問は出題していません）。`
+    : session.size && session.questions.length < session.size
+      ? `出題できる問題がなくなったため、${session.questions.length}問で終了しました。` : null;
+  // 「同じ設定でもう○問」：このセッションと同じ設定（苦手条文で選んだ条も同じ）。以前のセッションは、いまの設定
+  const request = session.request;
+  const count = request?.settings?.count ?? (await loadSettings()).count;
+  const startBox = h("div", { class: "start-message" });
   const summaryEl = h("p", { class: "result-summary" }, summary);
   root.replaceChildren(
     appBar("結果", "#/"),
     h("main", { class: "result" },
+      note ? h("p", { class: "result-note", role: "status" }, note) : null,
       summaryEl,
       h("ol", { class: "result-list" }, answers.map((a) => {
         const hole = holes.get(a.holeId);
@@ -205,7 +274,9 @@ export async function renderResult(root, data) {
           a.nextDue ? h("p", { class: "result-next small" }, `次の復習：${dueLabel(a.nextDue)}（段階 ${a.stage}）`) : null);
       }))),
     h("footer", { class: "answer-bar" },
-      h("button", { class: "primary wide", onclick: () => begin(data, summaryEl) }, "同じ設定でもう10問"),
+      startBox,
+      h("button", { class: "primary wide", onclick: () => begin(data, startBox, request?.settings ?? {}, request?.targets ?? null) },
+        `同じ設定でもう${count}問`),
       h("a", { class: "button wide", href: "#/" }, "ホームへ")),
   );
 }
@@ -318,7 +389,8 @@ async function recordsSection(root, data) {
           "条文データの版が、書き出したときと違います。対応する穴がない記録は「対応する穴がなくなった履歴」として残ります。") : null,
         h("div", { class: "confirm-actions" },
           h("button", { class: "danger", onclick: async () => {
-            await db.replaceStores(storesToRestore(result.backup));
+            // 集計（苦手条文）は書き出しファイルに入れていないので、読み込む解答の記録から作り直す
+            await db.replaceStores({ ...storesToRestore(result.backup), stats: statsRows(result.backup.stores.attempts) });
             done(`読み込みました（${countText(sm.counts)}）。`);
           } }, "置き換えて読み込む"),
           h("button", { onclick: () => panel.replaceChildren() }, "やめる"))));
@@ -334,7 +406,7 @@ async function recordsSection(root, data) {
       h("p", { class: "warn small" }, "消した記録は元に戻せません。必要なら、先に「書き出す」でバックアップを取ってください。"),
       h("div", { class: "confirm-actions" },
         h("button", { class: "danger", onclick: async () => {
-          await db.replaceStores({ attempts: [], cards: [], sessions: [], ...(resetSettings.checked ? { settings: [] } : {}) });
+          await db.replaceStores({ attempts: [], cards: [], sessions: [], stats: [], ...(resetSettings.checked ? { settings: [] } : {}) });
           done(resetSettings.checked ? "学習記録と出題の設定を消しました。" : "学習記録を消しました（出題の設定は残しています）。");
         } }, "消す"),
         h("button", { onclick: () => panel.replaceChildren() }, "やめる"))));

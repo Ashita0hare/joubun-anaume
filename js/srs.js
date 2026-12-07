@@ -7,11 +7,13 @@
 //     残りの枠は、まだ解いたことのない穴を「カテゴリ → 語 → 穴」で選ぶ
 //   - 日付は端末の日付（日本時間）で扱い、"YYYY-MM-DD" の文字列で持つ
 
-import { pickQuestions } from "./quiz.js";
+import { addMultiHoles, holeKey, pickQuestions, shuffle } from "./quiz.js";
 
 export const INTERVALS = [1, 3, 7, 14, 30];        // 段階 1〜5 の間隔（日）
 export const MAX_STAGE = INTERVALS.length;
-export const RANGES = { normal: "復習＋新しい穴", due: "今日の復習だけ", weak: "苦手な穴だけ" };
+export const RANGES = {
+  normal: "復習＋新しい穴", due: "今日の復習だけ", weak: "苦手な穴だけ（穴単位）", weakArticles: "苦手条文（条文単位）",
+};
 
 const pad = (n) => String(n).padStart(2, "0");
 
@@ -67,13 +69,18 @@ export const isWeak = (card) => !!card && (card.lastResult === "x" || card.lastR
  * 1 セッション分の問題を決める。
  *   eligible：設定に合う穴 [{hole, unit, article, articleIndex}]、cards：穴ID → card の Map
  *   range："normal"（期限の来た復習 → 残りは新しい穴）／"due"（期限の来た復習だけ）／"weak"（苦手な穴だけ）
+ *         ／"weakArticles"（苦手条文。eligible は対象の条の穴、articleOrder は条を出す順）
+ *   size：問題数。出せる問題が足りなければ、出せる数で終わる（maxQuestions と同じ数）
  * 戻り値 { questions, review: 復習の問題数, bury: 翌日に回す穴ID の配列 }
  */
-export function planSession(eligible, cards, settings, rng, today, size = 10) {
+export function planSession(eligible, cards, settings, rng, today, size = 10, articleOrder = []) {
   const range = settings.range ?? "normal";
   if (range === "weak") {
     const weak = eligible.filter((e) => isWeak(cards.get(e.hole.id)));
     return { questions: pickQuestions(weak, settings, rng, size), review: 0, bury: [] };
+  }
+  if (range === "weakArticles") {
+    return { questions: pickByArticles(eligible, articleOrder, cards, settings, rng, size), review: 0, bury: [] };
   }
   // 期限の来た穴（期限の古い順、同じなら段階の低い順）。同じ語は 1 つだけ出し、残りは翌日に回す
   const due = eligible.filter((e) => isDue(cards.get(e.hole.id), today))
@@ -97,6 +104,55 @@ export function planSession(eligible, cards, settings, rng, today, size = 10) {
     questions.push(...pickQuestions(fresh, settings, rng, size - questions.length, used));
   }
   return { questions, review, bury };
+}
+
+/**
+ * 苦手条文の出題（設計書 5.2）：条を articleOrder の順に 1 問ずつ回して選ぶ（一部の条に偏らないように）。
+ *   - 条の中では、前回 × か △ だった穴を先に、残りは無作為。正解済みの穴・期限前の穴も出す
+ *   - 1 セッションで同じ語は 1 回まで。複数穴は pickQuestions と同じく、語が足りるときだけ足す
+ */
+export function pickByArticles(eligible, articleOrder, cards, settings, rng, size, used = new Set()) {
+  const lastWasWrong = (e) => ["x", "d"].includes(cards.get(e.hole.id)?.lastResult);
+  const byArticle = new Map(articleOrder.map((i) => [i, []]));
+  for (const e of shuffle(eligible, rng)) byArticle.get(e.articleIndex)?.push(e);
+  for (const list of byArticle.values()) list.sort((a, b) => lastWasWrong(b) - lastWasWrong(a));   // 並べ替えても同じ組の中の順は保つ
+  const freeGroups = () => new Set(eligible.filter((e) => byArticle.has(e.articleIndex) && !used.has(e.hole.group))
+    .map((e) => e.hole.group)).size;
+  const questions = [];
+  let progressed = true;
+  while (questions.length < size && progressed) {
+    progressed = false;
+    for (const index of byArticle.keys()) {
+      if (questions.length >= size) break;
+      const first = byArticle.get(index).find((e) => !used.has(e.hole.group));
+      if (!first) continue;
+      used.add(first.hole.group);
+      progressed = true;
+      const spare = settings.multi ? freeGroups() - (size - questions.length - 1) : 0;
+      const holes = settings.multi ? addMultiHoles(first, eligible.filter((e) => e.articleIndex === index), used, rng, spare) : [first];
+      questions.push({ unitId: first.unit.id, articleIndex: first.articleIndex, holeIds: holes.map((x) => x.hole.id) });
+    }
+  }
+  return questions;
+}
+
+/**
+ * この条件で出題できる問題の最大の数（設計書 5.1）。1 セッションで同じ語は 1 回までなので、候補の穴の「語の種類の数」。
+ *   normal：期限の来た穴と解いたことのない穴、due：期限の来た穴、weak：苦手な穴、weakArticles：対象の条の穴
+ *   新しい穴・苦手な穴は「カテゴリ → 語 → 穴」で選ぶので、比重 0 のカテゴリは数えない
+ */
+export function maxQuestions(eligible, cards, settings, today) {
+  const range = settings.range ?? "normal";
+  const weighted = (e) => (settings.weights?.[holeKey(e.hole)] ?? 0) > 0;
+  const groups = new Set();
+  const add = (list) => list.forEach((e) => groups.add(e.hole.group));
+  if (range === "weakArticles") add(eligible);
+  else if (range === "weak") add(eligible.filter((e) => isWeak(cards.get(e.hole.id)) && weighted(e)));
+  else {
+    add(eligible.filter((e) => isDue(cards.get(e.hole.id), today)));
+    if (range === "normal") add(eligible.filter((e) => !cards.has(e.hole.id) && weighted(e)));
+  }
+  return groups.size;
 }
 
 /** 対応する穴が条文データにない履歴（孤児）。設計書 3.6。 */

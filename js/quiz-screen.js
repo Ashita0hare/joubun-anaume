@@ -4,22 +4,30 @@ import { nestRanges, renderAnnotated, unitRanges } from "./annotate.js";
 import { HOLE_CAT_NAMES, BLOCK_KIND_NAMES } from "./data.js";
 import { isCorrectInput, numericPeriodUnit } from "./normalize.js";
 import { MODES, chipTexts, isCorrectOrder } from "./quiz.js";
-import { indexData, isoWithOffset, recordAnswer, saveSession } from "./session.js";
+import {
+  answerFor, finishEarly, indexData, isoWithOffset, questionsDone, recordAnswer, saveSession,
+} from "./session.js";
 import { appBar, h } from "./ui.js";
+import { GRADUATE_STREAK, articleKey, remainingToGraduate } from "./weak.js";
 
 const SELF_MARKS = [["o", "○", "覚えていた"], ["d", "△", "あいまい"], ["x", "×", "忘れていた"]];
 const UNITS = ["年", "月", "日", "週間", "箇月", "時間"];
 
 export class QuizScreen {
-  constructor(root, data, session) {
+  /** weakStates：条の集計（stats.js の loadArticleStats）。苦手条文の印に使う。 */
+  constructor(root, data, session, weakStates = new Map()) {
     this.root = root;
     this.data = data;
     this.session = session;
+    this.weak = weakStates;
     this.index = indexData(data);
-    this.state = "asking";        // asking（解答中）/ revealed（自己採点で答えを表示）/ answered（結果を表示）
+    // 答えたあと「次へ」を押す前に中断していたら、答えた状態から再開する（同じ穴に二重に答えないように）
+    const done = answerFor(session);
+    this.state = done ? "answered" : "asking";   // asking（解答中）/ revealed（自己採点で答えを表示）/ answered（結果を表示）
     this.input = "";              // 入力式の入力
     this.placed = [];             // 並べ替えで置いたチップ（チップの番号）
-    this.lastResult = null;
+    this.lastResult = done;
+    this.confirmEnd = false;      // 「ここまでで終える」の確認を出しているか
   }
 
   get question() { return this.session.questions[this.session.index]; }
@@ -36,19 +44,42 @@ export class QuizScreen {
     }
     const { unit, article } = this.unitInfo;
     const hole = this.index.holes.get(this.currentHoleId);
+    const weak = this.weak.get(articleKey(this.data.law.title, article.num));
+    // 出せる問題が設定の問題数に足りないときは、最初の問題で知らせる（設計書 5.1）
+    const short = s.size && s.questions.length < s.size && s.index === 0 && s.sub === 0 && this.state === "asking";
     this.root.replaceChildren(
       appBar(`${MODES[this.mode]}　${s.index + 1} / ${s.questions.length}`, "#/"),
       h("main", { class: "quiz" },
+        short ? h("p", { class: "quiz-short small" },
+          `この条件で出題できるのは${s.questions.length}問です（設定は${s.size}問）。`) : null,
         h("p", { class: "quiz-meta" },
           h("span", { class: "quiz-ref" }, unit.ref), " ",
           h("span", { class: "muted" }, article.caption ?? ""), " ",
           h("span", { class: "tag" }, hole.type === "block" ? BLOCK_KIND_NAMES[hole.kind] : HOLE_CAT_NAMES[hole.cat]),
           this.question.review ? h("span", { class: "tag review" }, "復習") : null,
+          weak?.weak ? h("span", { class: "tag weak" }, `苦手条文　卒業まであと${remainingToGraduate(weak)}回`) : null,
           this.holeIds.length > 1 ? h("span", { class: "muted" }, `　穴 ${s.sub + 1} / ${this.holeIds.length}`) : null),
         h("div", { class: `quiz-text${s.settings.skeleton ? " skeleton" : ""}` }, this.renderText(unit, hole)),
-        this.state === "answered" ? this.renderFeedback(hole) : null),
+        this.state === "answered" ? this.renderFeedback(hole) : null,
+        this.renderEndEarly()),
       h("footer", { class: "answer-bar" }, this.renderAnswerArea(unit, hole)),
     );
+  }
+
+  /** 「ここまでで終える」（答えた問題があり、まだ残りがあるとき）。押すと画面の中で確かめる。 */
+  renderEndEarly() {
+    const s = this.session;
+    const rest = s.questions.length - questionsDone(s);
+    if (!s.answers.length || rest <= 0) return null;
+    if (!this.confirmEnd) {
+      return h("p", { class: "quiz-end" },
+        h("button", { class: "link", onclick: () => { this.confirmEnd = true; this.render(); } }, "ここまでで終えて結果を見る"));
+    }
+    return h("div", { class: "confirm-box quiz-end" },
+      h("p", {}, `残りの${rest}問は出題せずに、結果を見ますか？（答えた分の記録は残ります）`),
+      h("div", { class: "confirm-actions" },
+        h("button", { class: "primary", onclick: async () => { await finishEarly(s); location.hash = "#/result"; } }, "終えて結果を見る"),
+        h("button", { onclick: () => { this.confirmEnd = false; this.render(); } }, "続ける")));
   }
 
   // ---------------------------------------------------------------- 条文の表示（穴を隠す）
@@ -171,8 +202,16 @@ export class QuizScreen {
   // ---------------------------------------------------------------- 採点と記録
 
   async answer(hole, result, given) {
-    this.lastResult = await recordAnswer(this.session, this.data, this.unitInfo, hole, result, given);
-    this.state = "answered";
+    if (this.saving || this.state === "answered") return;      // ボタンを続けて押したときに、二重に記録しない
+    this.saving = true;
+    try {
+      const { answer, article } = await recordAnswer(this.session, this.data, this.unitInfo, hole, result, given);
+      this.lastResult = answer;
+      this.weak.set(article.key, article);
+      this.state = "answered";
+    } finally {
+      this.saving = false;
+    }
     this.render();
   }
 
@@ -181,20 +220,26 @@ export class QuizScreen {
     const good = isGood(r);
     const label = r.self ? SELF_MARKS.find(([k]) => k === r.self)[1] : good ? "正解" : "不正解";
     const unit = this.unitInfo.unit;
+    const articleLabel = this.unitInfo.article.label;
+    const event = r.articleEvent === "graduated" ? `${articleLabel}を苦手条文から卒業しました（${GRADUATE_STREAK}回続けて正解）。`
+      : r.articleEvent === "weak" ? `${articleLabel}が苦手条文に入りました（ホームの「苦手条文」で確かめられます）。` : null;
     return h("section", { class: `feedback ${good ? "good" : "bad"}` },
       h("p", { class: "feedback-title" }, label),
       !good && r.given && this.mode !== "order" ? h("p", {}, "あなたの答え：", h("span", { class: "given" }, r.given)) : null,
       this.mode === "order"
         ? h("p", {}, "正しい順：", chipTexts(unit.text, hole.chips[this.session.settings.granularity], hole.end)
           .map((_, i) => this.chipLabel(unit, hole, i)).join("｜"))
-        : h("p", {}, "正解：", h("strong", {}, hole.answer)));
+        : h("p", {}, "正解：", h("strong", {}, hole.answer)),
+      event ? h("p", { class: "feedback-event" }, event) : null);
   }
 
   async next() {
     const s = this.session;
+    if (this.state !== "answered") return;          // 「次へ」を続けて押したときに、問題を飛ばさない
     this.state = "asking";
     this.input = "";
     this.placed = [];
+    this.confirmEnd = false;
     if (s.sub < this.holeIds.length - 1) {
       s.sub += 1;
     } else {

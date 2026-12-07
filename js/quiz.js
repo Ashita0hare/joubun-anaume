@@ -11,19 +11,28 @@ export const MODES = { choice: "選択式", input: "入力式", self: "自己採
 export const WORD_CATS = ["proc", "effect", "person", "period", "object", "law", "parenEnd", "origin", "timing", "ref"];
 export const BLOCK_KINDS = ["proviso", "paren", "latter"];
 export const SESSION_SIZE = 10;
+/** 1 セッションの問題数として選べる数（10〜100 問、10 問ごと。設計書 5.1）。 */
+export const COUNT_CHOICES = Array.from({ length: 10 }, (_, i) => (i + 1) * 10);
+
+/** 問題数を選べる数にそろえる（古い保存データや、おかしな値のときは 10 問）。 */
+export function normalizeCount(n) {
+  const v = Math.round(Number(n) / 10) * 10;
+  return COUNT_CHOICES.includes(v) ? v : SESSION_SIZE;
+}
 
 /** 出題の設定の既定値（カテゴリの比重は設計書 5 章の表）。 */
 export function defaultSettings() {
   return {
     mode: "choice",
-    multi: false,                // 複数穴（1 問に同じ条文の穴を最大 3 つ）
+    count: SESSION_SIZE,         // 1 セッションの問題数（10〜100）
+    multi: false,               // 複数穴（1 問に同じ条文の穴を最大 3 つ）
     skeleton: false,             // 骨格読み（かっこ書きを隠し、かっこ書きの中の穴は出さない）
     granularity: "phrase",       // 並べ替えのチップ：phrase（句）/ bunsetsu（文節）
     locs: { main: true, proviso: true, latter: true },
     parenScope: "all",           // all / outside（かっこ書きの外だけ）/ inside（かっこ書きの中だけ）
     parenKinds: { exclude: true, include: true, limit: true, define: true, other: true },
     cats: Object.fromEntries(WORD_CATS.map((c) => [c, c !== "ref"])),   // 条番号は既定で出さない
-    range: "normal",             // 出題の範囲：normal（復習＋新しい穴）/ due（今日の復習だけ）/ weak（苦手な穴だけ）
+    range: "normal",             // 出題の範囲：normal（復習＋新しい穴）/ due（今日の復習だけ）/ weak（苦手な穴だけ）/ weakArticles（苦手条文）
     blocks: Object.fromEntries(BLOCK_KINDS.map((k) => [k, true])),
     articles: "",                // 条文の範囲（例：29-39, 68, 48の3）。空ならすべて
     weights: {
@@ -40,6 +49,7 @@ export function withDefaults(saved) {
   if (!saved) return d;
   const merged = { ...d, ...saved };
   for (const key of ["locs", "parenKinds", "cats", "blocks", "weights"]) merged[key] = { ...d[key], ...(saved[key] ?? {}) };
+  merged.count = normalizeCount(merged.count);
   return merged;
 }
 
@@ -139,6 +149,7 @@ function isEligible(hole, unit, mode, s) {
  *   - カテゴリを比重で選ぶ（選択式・入力式は語句穴のカテゴリ、並べ替えはブロック穴の種類、自己採点は両方を半分ずつ）
  *   - カテゴリの中で語（group）を均等に選び、その語の穴を 1 つ選ぶ
  *   - 1 セッションで同じ語は 1 回まで。複数穴のときも、同じ問題に同じ語の穴は入れない
+ *   - 複数穴の 2 つ目・3 つ目は、残りの語が残りの問題数より多いときだけ足す（問題数を優先する。設計書 5.1）
  *   used：すでにこのセッションで使った語（復習で出す語など）。ここで選んだ語も足していく
  */
 export function pickQuestions(eligible, settings, rng, size = SESSION_SIZE, used = new Set()) {
@@ -158,6 +169,9 @@ export function pickQuestions(eligible, settings, rng, size = SESSION_SIZE, used
     const total = family.filter((k) => byKey.has(k)).reduce((sum, k) => sum + (settings.weights[k] ?? 0), 0);
     return total ? w / total : 0;
   };
+  // まだ使っていない語の数（比重 0 のカテゴリは数えない）
+  const freeGroups = () => [...byKey.keys()].filter((k) => weightOf(k) > 0)
+    .reduce((n, k) => n + [...byKey.get(k).keys()].filter((g) => !used.has(g)).length, 0);
   const questions = [];
   while (questions.length < size) {
     const keys = [...byKey.keys()].filter((k) => weightOf(k) > 0 && [...byKey.get(k).keys()].some((g) => !used.has(g)));
@@ -169,22 +183,30 @@ export function pickQuestions(eligible, settings, rng, size = SESSION_SIZE, used
     const group = pick(groups, rng);
     const first = pick(byKey.get(key).get(group), rng);
     used.add(group);
-    const holes = [first];
-    if (settings.multi && first.hole.type === "word") {
-      // 同じ条文ユニットの別の語の穴を、重ならないように最大 2 つ足す
-      const others = shuffle(eligible.filter((e) => e.unit === first.unit && e.hole.type === "word"
-        && !used.has(e.hole.group)), rng);
-      for (const e of others) {
-        if (holes.length >= 3) break;
-        if (holes.some((x) => x.hole.group === e.hole.group || overlaps(x.hole, e.hole))) continue;
-        holes.push(e);
-        used.add(e.hole.group);
-      }
-      holes.sort((a, b) => a.hole.start - b.hole.start);
-    }
+    const spare = settings.multi ? freeGroups() - (size - questions.length - 1) : 0;
+    const holes = settings.multi ? addMultiHoles(first, eligible, used, rng, spare) : [first];
     questions.push({ unitId: first.unit.id, articleIndex: first.articleIndex, holeIds: holes.map((x) => x.hole.id) });
   }
   return questions;
+}
+
+/**
+ * 複数穴：first と同じ条文ユニットの、別の語の語句穴を、重ならないように足す（first と合わせて最大 3 つ）。
+ * limit：足してよい数（残りの語が少ないときは減らす。0 以下なら足さない）。足した語は used に入れる。
+ * 戻り値は穴の配列（条文の中の位置の順）。
+ */
+export function addMultiHoles(first, eligible, used, rng, limit) {
+  const holes = [first];
+  if (first.hole.type !== "word" || limit <= 0) return holes;
+  const max = 1 + Math.min(2, limit);
+  const others = shuffle(eligible.filter((e) => e.unit === first.unit && e.hole.type === "word" && !used.has(e.hole.group)), rng);
+  for (const e of others) {
+    if (holes.length >= max) break;
+    if (holes.some((x) => x.hole.group === e.hole.group || overlaps(x.hole, e.hole))) continue;
+    holes.push(e);
+    used.add(e.hole.group);
+  }
+  return holes.sort((a, b) => a.hole.start - b.hole.start);
 }
 
 const overlaps = (a, b) => a.start < b.end && b.start < a.end;

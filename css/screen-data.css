@@ -12,11 +12,6 @@
 .screen[data-screen="data"] .records-actions button { width: 100%; }
 .screen[data-screen="data"] .danger-outline { color: var(--bad); border-color: var(--bad); }
 .screen[data-screen="data"] .danger { background: var(--bad); border-color: var(--bad); color: #fff; font-weight: 600; }
-.screen[data-screen="data"] .confirm-box { margin-top: 8px; padding: 10px 12px; border: 2px solid var(--line); border-radius: 10px; background: var(--bg); }
-.screen[data-screen="data"] .confirm-box.ng { border-color: var(--bad); }
-.screen[data-screen="data"] .confirm-box p { margin: 4px 0; overflow-wrap: anywhere; }
-.screen[data-screen="data"] .confirm-box ul { margin: 4px 0; padding-left: 1.2em; }
-.screen[data-screen="data"] .confirm-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
 .screen[data-screen="data"] .opt { display: flex; align-items: center; gap: 8px; min-height: 44px; }
 .screen[data-screen="data"] .opt input { width: 20px; height: 20px; }
 .screen[data-screen="data"] .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }

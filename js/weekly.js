@@ -139,7 +139,7 @@ export function weeklyText(report, articles, law) {
     if (m.answered) lines.push(`・${MODE_LABELS[mode]}：${m.answered}問中 ${m.correct}問正解（${percent(m.correct, m.answered)}）`);
   }
   if (selfCount) lines.push(`・自己採点：○${self.o}　△${self.d}　×${self.x}`);
-  lines.push(`セッション：${s.sessions}回`, "", `苦手条文トップ${TEXT_TOP}（誤答${WEAK_MIN_WRONG}回以上）`);
+  lines.push(`セッション：${s.sessions}回`, "", `この週の苦手条文トップ${TEXT_TOP}（誤答${WEAK_MIN_WRONG}回以上）`);
   const top = report.weak_articles.slice(0, TEXT_TOP);
   if (!top.length) lines.push(`誤答が${WEAK_MIN_WRONG}回以上の条文はありません。`);
   top.forEach((w, i) => {

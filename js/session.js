@@ -1,6 +1,6 @@
-// 出題のセッション（10 問ひと組）を作る・保存する・解答を記録する。
+// 出題のセッション（10〜100 問ひと組）を作る・保存する・解答を記録する。
 // セッションは IndexedDB の sessions に "current" として保存するので、途中でやめても再開できる。
-// 解答すると、その穴の復習の状態（cards：段階と次の復習日）も更新する（⑤ 復習機能。srs.js）。
+// 解答すると、その穴の復習の状態（cards：段階と次の復習日。srs.js）と、条の集計（stats：苦手条文。weak.js）も更新する。
 
 import * as db from "./db.js";
 import { normalizeArticleInput } from "./data.js";
@@ -8,6 +8,9 @@ import {
   chipTexts, eligibleHoles, makeChoices, parseArticleRange, seededRandom, shuffleChips, withDefaults,
 } from "./quiz.js";
 import { addDays, applyAnswer, gradeOf, isDue, localDate, orphanCards, planSession } from "./srs.js";
+import { loadArticleStats, statsMeta } from "./stats.js";
+import { applyArticleAnswer, articleKey, weakArticleList } from "./weak.js";
+import { articleIndexOf } from "./weekly.js";
 
 /** 時差付きの日時（例：2026-12-13T21:00:00+09:00）。週次レポートの集計に使う。 */
 export function isoWithOffset(date = new Date()) {
@@ -51,6 +54,44 @@ export function eligibleFor(data, settings) {
   return { eligible: eligibleHoles(data, settings, articleSet), errors };
 }
 
+/**
+ * 出題の候補（設計書 5.1・5.2）。戻り値 { eligible, errors, articleOrder }。
+ *   苦手条文（range が weakArticles）のときは、対象の条の穴だけにする（条文の範囲の欄は使わない）。
+ *   対象は targets（"法令名|条番号" の配列。一覧で選んだ条）、なければ苦手条文のすべて（誤答の多い順）。
+ *   weakStates：条の集計（loadArticleStats）。苦手条文のときだけ使う
+ */
+export function candidatesFor(data, settings, weakStates = new Map(), targets = null) {
+  if ((settings.range ?? "normal") !== "weakArticles") return { ...eligibleFor(data, settings), articleOrder: [] };
+  const index = new Map(data.articles.map((a, i) => [articleKey(data.law.title, a.num), i]));
+  const keys = targets ?? weakArticleList(weakStates.values(), articleIndexOf(data)).map((s) => s.key);
+  const articleOrder = keys.map((k) => index.get(k)).filter((i) => i !== undefined);
+  return { eligible: eligibleHoles(data, settings, new Set(articleOrder)), errors: [], articleOrder };
+}
+
+/** 続きから再開できるセッションか（終わっていない・条文データの版が同じ）。 */
+export const isResumable = (session, data) => !!session && !session.finishedAt && session.revisionId === data.law.revisionId;
+
+/** 答えた問題の数（複数穴の問題は、1 つでも答えていれば数える）。 */
+export const questionsDone = (session) => new Set(session.answers.map((a) => a.q)).size;
+
+/**
+ * いま表示する穴に、もう答えていればその解答（答えたあと「次へ」を押す前に中断したとき）。なければ null。
+ * 再開したときに、同じ穴にもう一度答えて記録が二重にならないよう、答えた状態から始めるのに使う。
+ */
+export function answerFor(session) {
+  const q = session.questions[session.index];
+  if (!q) return null;
+  const holeId = q.holeIds[session.sub];
+  return session.answers.find((a) => a.q === session.index && a.holeId === holeId) ?? null;
+}
+
+/** 「ここまでで終える」：残りの問題を出さずにセッションを終える。 */
+export async function finishEarly(session) {
+  session.finishedAt = isoWithOffset();
+  session.endedEarly = true;
+  await saveSession(session);
+}
+
 /** 穴ごとの復習の状態（穴ID → card）。 */
 export async function loadCards() {
   return new Map((await db.getAll("cards")).map((c) => [c.holeId, c]));
@@ -69,16 +110,19 @@ export async function reviewStatus(data) {
 
 /**
  * 新しいセッションを作って保存する。出せる穴がなければ null。
- * overrides で設定の一部を変えられる（ホームの「今日の復習」は { range: "due" }）。
+ * overrides で設定の一部を変えられる（ホームの「今日の復習」は { range: "due" }、苦手条文は { range: "weakArticles" }）。
+ * targets：苦手条文の一覧で選んだ条（"法令名|条番号" の配列）。null なら苦手条文のすべて。
+ * 問題数は設定の count。出せる問題が足りなければ、出せる数のセッションになる（size に設定した数を残す）。
  */
-export async function startSession(data, savedSettings, overrides = {}) {
-  const settings = { ...savedSettings, ...overrides };
+export async function startSession(data, savedSettings, overrides = {}, targets = null) {
+  const settings = withDefaults({ ...savedSettings, ...overrides });
   const seed = (Date.now() ^ Math.floor(Math.random() * 0x7fffffff)) >>> 0;
   const rng = seededRandom(seed);
   const today = localDate();
-  const { eligible } = eligibleFor(data, settings);
+  const weakStates = settings.range === "weakArticles" ? await loadArticleStats() : new Map();
+  const { eligible, articleOrder } = candidatesFor(data, settings, weakStates, targets);
   const cards = await loadCards();
-  const plan = planSession(eligible, cards, settings, rng, today);
+  const plan = planSession(eligible, cards, settings, rng, today, settings.count, articleOrder);
   // 同じ語の復習が重なった穴は、段階を変えずに翌日へ回す
   for (const id of plan.bury) await db.put("cards", { ...cards.get(id), due: addDays(today, 1) });
   const picked = plan.questions;
@@ -105,6 +149,9 @@ export async function startSession(data, savedSettings, overrides = {}) {
       mode: settings.mode, multi: settings.multi, skeleton: settings.skeleton, granularity: settings.granularity,
       range: settings.range ?? "normal",
     },
+    size: settings.count,    // 設定した問題数（出せる問題が足りないと questions はこれより少ない）
+    // 「同じ設定でもう○問」で同じ出題をくり返すための、使った設定一式（文字の大きさは除く）と、選んだ苦手条文
+    request: { settings: requestSettings(settings), targets },
     review: plan.review,     // 期限の来た復習の問題の数（先頭から）
     buried: plan.bury.length,
     law: data.law.title,
@@ -118,6 +165,12 @@ export async function startSession(data, savedSettings, overrides = {}) {
   return session;
 }
 
+/** セッションに残す設定（文字の大きさは出題に関係しないので除く）。 */
+function requestSettings(settings) {
+  const { fontSize, ...rest } = settings;
+  return rest;
+}
+
 export async function currentSession() {
   return db.get("sessions", "current");
 }
@@ -128,16 +181,19 @@ export async function saveSession(session) {
 
 /**
  * 解答を記録する（設計書 7.4 の項目）。result は { correct: true/false } か { self: "o" | "d" | "x" }。
+ * 解答の記録・復習の状態・条の集計・セッションを、1 つのトランザクションで書く（途中で失敗しても食い違わない）。
+ * 戻り値 { answer, article }。article は条の集計（苦手条文。answer.articleEvent に「入った／卒業した」）。
  */
 export async function recordAnswer(session, data, unitInfo, hole, result, given) {
   // 復習の状態を更新する（段階と次の復習日）。結果画面に次の復習日を出すため、解答にも写しておく
   const today = localDate();
+  const now = isoWithOffset();
   const old = await db.get("cards", hole.id);
   const card = {
-    ...(old ?? { firstAnsweredAt: isoWithOffset() }),
+    ...(old ?? { firstAnsweredAt: now }),
     ...applyAnswer(old, gradeOf(result), today),
     holeId: hole.id,
-    lastAnsweredAt: isoWithOffset(),
+    lastAnsweredAt: now,
     // 孤児になったときに一覧に出すための写し（設計書 3.6）
     ref: unitInfo.unit.ref,
     answer: hole.answer.slice(0, 30),
@@ -148,11 +204,8 @@ export async function recordAnswer(session, data, unitInfo, hole, result, given)
     law: data.law.title,
     revisionId: data.law.revisionId,
   };
-  await db.put("cards", card);
-  const answer = { q: session.index, holeId: hole.id, given, ...result, stage: card.stage, nextDue: card.due };
-  session.answers.push(answer);
-  await db.put("attempts", {
-    answeredAt: isoWithOffset(),
+  const attempt = {
+    answeredAt: now,
     sessionId: session.id,
     mode: session.settings.mode,
     holeId: hole.id,
@@ -167,7 +220,13 @@ export async function recordAnswer(session, data, unitInfo, hole, result, given)
     kind: hole.kind ?? null,
     answer: hole.answer.slice(0, 30),
     given: given ?? null,
-  });
-  await saveSession(session);
-  return answer;
+  };
+  // 条の集計（苦手条文）。苦手条文に入った・卒業したことは、出題画面に出すため解答にも写しておく
+  const previous = await db.get("stats", articleKey(attempt.law, attempt.articleNum));
+  const { state, event } = applyArticleAnswer(previous, attempt);
+  const article = { ...state, type: "article" };
+  const answer = { q: session.index, holeId: hole.id, given, ...result, stage: card.stage, nextDue: card.due, articleEvent: event };
+  session.answers.push(answer);
+  await db.addAttempt(attempt, [["cards", card], ["stats", article], ["sessions", session]], (id) => [["stats", statsMeta(id)]]);
+  return { answer, article };
 }
