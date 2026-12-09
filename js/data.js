@@ -30,13 +30,58 @@ export async function loadLawData(url = "data/patent.json") {
   try {
     response = await fetch(url, { cache: "no-cache" });
   } catch (e) {
-    throw new Error(`${url} を読み込めません（${e.message}）。python -m http.server で開いていますか？`);
+    throw new Error(`${url} を読み込めません（${e.message}）。python tools/serve.py で開いていますか？`);
   }
   if (!response.ok) {
     throw new Error(`${url} を読み込めません（HTTP ${response.status}）。先に python tools/build_quiz_data.py を実行してください`);
   }
   return response.json();
 }
+
+// ---------------------------------------------------------------- 複数の法令（設計書 8.1）
+
+/**
+ * 法令の一覧（data/laws.json）にある全法令の条文データを読み込み、makeLibrary でまとめる。
+ * 選んだ法域だけでなく全法令を読む（復習・苦手条文・週次レポートは全法令の記録を使うため。設計書 8.1 の 4）。
+ */
+export async function loadLibrary(base = "data/") {
+  const list = await loadLawData(`${base}laws.json`);
+  const laws = await Promise.all(list.laws.map(async (entry) => ({ key: entry.key, data: await loadLawData(`${base}${entry.key}.json`) })));
+  return makeLibrary(laws);
+}
+
+/**
+ * 法令ごとの条文データ [{key, data}]（laws.json の順）を、アプリで使う 1 つの形にまとめる。
+ *   - articles：全法令の条を 1 列に並べたもの（条の並び順の番号 articleIndex は全法令で通し）。
+ *     各条に lawKey（patent など）と lawTitle（特許法 など）を付ける
+ *   - laws：[{key, title, law（法令名・改正ID・施行日など）, data, offset（articles の中の最初の条の番号）}]
+ *   - byKey・byTitle：法令の key・法令名 → laws の要素
+ * ユニットIDの先頭（pat-・uti-）が法令ごとに違うので、ユニットID・穴IDは全法令で重ならない。
+ */
+export function makeLibrary(laws) {
+  const articles = [];
+  const list = laws.map(({ key, data }) => {
+    const offset = articles.length;
+    for (const article of data.articles) {
+      article.lawKey = key;
+      article.lawTitle = data.law.title;
+      articles.push(article);
+    }
+    return { key, title: data.law.title, law: data.law, data, offset };
+  });
+  return {
+    laws: list,
+    byKey: new Map(list.map((x) => [x.key, x])),
+    byTitle: new Map(list.map((x) => [x.title, x])),
+    articles,
+  };
+}
+
+/** 条の表示名に法令名を付ける（「実用新案法 3条1項」）。 */
+export const withLaw = (article, text) => (article.lawTitle ? `${article.lawTitle} ${text}` : text);
+
+/** 条文閲覧の URL（#/view/utility/3）。 */
+export const viewHash = (lawKey, num) => `#/view/${encodeURIComponent(lawKey)}/${encodeURIComponent(num)}`;
 
 /** かっこ書きの分類名（法令番号は別扱い）。 */
 export function parenKindName(paren) {

@@ -64,6 +64,8 @@
 }
 .viewer button:disabled { opacity: .45; cursor: default; }
 .viewer .search-message { color: var(--problem); font-size: 12px; margin: 4px 0; min-height: 1em; }
+.viewer .law-select { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; font-size: 13px; }
+.viewer .law-select select { flex: 1; min-width: 0; }
 .viewer .filter { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
 .viewer .filter select { flex: 1; min-width: 0; }
 .viewer .filter-count { color: var(--muted); font-size: 12px; white-space: nowrap; }

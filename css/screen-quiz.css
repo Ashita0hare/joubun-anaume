@@ -39,6 +39,7 @@
 .screen[data-screen="quiz"] .order-actions { display: grid; grid-template-columns: 1fr 1fr 1.4fr; gap: 6px; }
 .screen[data-screen="quiz"] .tag.review { border-color: var(--accent); color: var(--accent); margin-left: 4px; }
 .screen[data-screen="quiz"] .tag.weak { border-color: var(--bad); color: var(--bad); margin-left: 4px; }
+.screen[data-screen="quiz"] .tag.jun { border-color: var(--k-limit); color: var(--k-limit); margin-left: 4px; }
 .screen[data-screen="quiz"] .quiz-short { margin: 0 0 8px; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); }
 .screen[data-screen="quiz"] .feedback-event { font-weight: 600; }
 .screen[data-screen="quiz"] .quiz-end { margin: 16px 0 0; text-align: right; }

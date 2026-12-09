@@ -2,7 +2,8 @@
 //
 // 書き出すファイル（JSON）
 //   { "type": "joubun-anaume-backup", "version": 1, "exportedAt": "2026-12-06T10:00:00+09:00",
-//     "law": { "title": "特許法", "revisionId": "…" },
+//     "law": { "title": "特許法", "revisionId": "…" },      ← 最初の法令（法令が 1 つだったころの形。古い版のアプリも読めるように残す）
+//     "laws": [ { "title": "特許法", "revisionId": "…" }, { "title": "実用新案法", "revisionId": "…" } ],   ← 全法令（情報として足す）
 //     "counts": { "attempts": 120, "cards": 80, "settings": 1, "sessions": 1 },
 //     "stores": { "settings": [...], "sessions": [...], "attempts": [...], "cards": [...] } }
 //   - stores の中身は IndexedDB の 4 つの保存場所をそのまま写したもの
@@ -17,14 +18,19 @@ export const STORE_NAMES = ["settings", "sessions", "attempts", "cards"];
 const REQUIRED = { settings: ["key"], sessions: ["key"], attempts: ["holeId", "answeredAt"], cards: ["holeId", "stage", "due"] };
 export const STORE_LABELS = { attempts: "解答の記録", cards: "復習の状態（穴）", settings: "設定", sessions: "出題中のセッション" };
 
-/** 書き出すデータを作る。 */
-export function buildBackup(stores, law, exportedAt) {
+/**
+ * 書き出すデータを作る。laws は条文データの law（法令名・改正ID）の配列（1 つなら配列でなくてもよい）。
+ * 形は version 1 のまま、法令の一覧 laws を情報として足す（設計書 8.1 の 6）。
+ */
+export function buildBackup(stores, laws, exportedAt) {
   const copy = Object.fromEntries(STORE_NAMES.map((name) => [name, stores[name] ?? []]));
+  const list = (Array.isArray(laws) ? laws : [laws]).map((law) => ({ title: law.title, revisionId: law.revisionId }));
   return {
     type: BACKUP_TYPE,
     version: BACKUP_VERSION,
     exportedAt,
-    law: { title: law.title, revisionId: law.revisionId },
+    law: list[0],
+    laws: list,
     counts: Object.fromEntries(STORE_NAMES.map((name) => [name, copy[name].length])),
     stores: copy,
   };
@@ -91,10 +97,13 @@ export function validateBackup(text) {
     if (broken >= 0) errors.push(`「${STORE_LABELS[name]}」の ${broken + 1} 件目が壊れています（${REQUIRED[name].join("・")} がない）。`);
   }
   if (errors.length) return { ok: false, errors };
+  // 法令の一覧（laws）のない、法令が 1 つだったころのファイルは law だけ
+  const laws = Array.isArray(backup.laws) ? backup.laws : backup.law ? [backup.law] : [];
   const summary = {
     exportedAt: backup.exportedAt ?? "不明",
-    law: backup.law?.title ?? "不明",
+    law: laws.map((x) => x.title).join("・") || "不明",
     revisionId: backup.law?.revisionId ?? "不明",
+    laws,
     counts: Object.fromEntries(STORE_NAMES.map((name) => [name, backup.stores[name].length])),
   };
   return { ok: true, backup, summary };

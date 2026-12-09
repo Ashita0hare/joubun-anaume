@@ -1,6 +1,6 @@
 // 出題のしくみ（画面に依存しない部分。node でテストできる）。
 //   - 出題の設定（既定値）
-//   - 出題できる穴の絞り込み（形式・所在・かっこ書き・カテゴリ・条文の範囲・骨格読み）
+//   - 出題できる穴の絞り込み（形式・所在・かっこ書き・カテゴリ・準用規定・骨格読み。法域と条文の範囲は session.js の eligibleFor）
 //   - 穴の選び方：「カテゴリ → 語（group）→ 穴」の 3 段階。カテゴリは比重で選ぶ。1 セッションで同じ語は 1 回まで（設計書 5 章）
 //   - 選択式の選択肢（混同セット → 同じカテゴリの語）
 //   - 並べ替えのチップのシャッフルと採点
@@ -20,9 +20,13 @@ export function normalizeCount(n) {
   return COUNT_CHOICES.includes(v) ? v : SESSION_SIZE;
 }
 
+/** 法域の既定（特許法だけ。実用新案法などは、出題の設定でチェックを付けたときだけ出す。設計書 8.1 の 3）。 */
+export const DEFAULT_LAWS = ["patent"];
+
 /** 出題の設定の既定値（カテゴリの比重は設計書 5 章の表）。 */
 export function defaultSettings() {
   return {
+    laws: Object.fromEntries(DEFAULT_LAWS.map((k) => [k, true])),   // 法域（法令の key → 出すか。ないものは出さない）
     mode: "choice",
     count: SESSION_SIZE,         // 1 セッションの問題数（10〜100）
     multi: false,               // 複数穴（1 問に同じ条文の穴を最大 3 つ）
@@ -34,7 +38,8 @@ export function defaultSettings() {
     cats: Object.fromEntries(WORD_CATS.map((c) => [c, c !== "ref"])),   // 条番号は既定で出さない
     range: "normal",             // 出題の範囲：normal（復習＋新しい穴）/ due（今日の復習だけ）/ weak（苦手な穴だけ）/ weakArticles（苦手条文）
     blocks: Object.fromEntries(BLOCK_KINDS.map((k) => [k, true])),
-    articles: "",                // 条文の範囲（例：29-39, 68, 48の3）。空ならすべて
+    articleRanges: {},           // 法令ごとの条文の範囲（法令の key → 例：29-39, 68, 48の3）。空ならすべて
+    jun: true,                   // 準用規定の条文（本文が「…準用する。」で終わるユニット）も出すか（設計書 8.1 の 5）
     weights: {
       proc: 20, effect: 20, person: 15, period: 15, object: 8, law: 7, parenEnd: 7, origin: 5, timing: 3, ref: 10,
       proviso: 40, paren: 40, latter: 20,
@@ -43,15 +48,34 @@ export function defaultSettings() {
   };
 }
 
+/**
+ * 法令が 1 つ（特許法）だったころの設定を、いまの形にする（設計書 8.1 の 3）。
+ *   条文の範囲 articles（文字列）→ 特許法の欄 articleRanges.patent。法域 laws がなければ特許法だけ
+ * セッションに残した設定（「同じ設定でもう○問」の request）にも使う。いまの形の設定はそのまま返す。
+ */
+export function upgradeSettings(saved) {
+  if (!saved || typeof saved.articles !== "string") return saved;
+  const { articles, ...rest } = saved;
+  return { ...rest, laws: saved.laws ?? { patent: true }, articleRanges: saved.articleRanges ?? { patent: articles } };
+}
+
 /** 設定を既定値で補う（項目を増やしたときに、古い保存データでも動くように）。 */
-export function withDefaults(saved) {
+export function withDefaults(raw) {
   const d = defaultSettings();
+  const saved = upgradeSettings(raw);
   if (!saved) return d;
   const merged = { ...d, ...saved };
-  for (const key of ["locs", "parenKinds", "cats", "blocks", "weights"]) merged[key] = { ...d[key], ...(saved[key] ?? {}) };
+  for (const key of ["locs", "parenKinds", "cats", "blocks", "weights", "articleRanges"]) {
+    merged[key] = { ...d[key], ...(saved[key] ?? {}) };
+  }
+  // 法域は、保存した選び方をそのまま使う（書いていない法令は出さない。あとで足した法令も、チェックを付けるまで出ない）
+  merged.laws = { ...(saved.laws ?? d.laws) };
   merged.count = normalizeCount(merged.count);
   return merged;
 }
+
+/** 法域で選んでいる法令の key（laws：法令の key の並び。この順で返す）。 */
+export const selectedLaws = (settings, laws) => laws.filter((key) => settings.laws?.[key]);
 
 // ---------------------------------------------------------------- 乱数（テストで同じ結果を出せるよう差し替えられる）
 
@@ -107,7 +131,7 @@ export const holeKey = (hole) => (hole.type === "block" ? hole.kind : hole.cat);
 
 /**
  * 設定に合う穴の一覧 [{hole, unit, article, articleIndex}]。
- * articleSet：条の並び順の番号の集合（null ならすべて）。
+ * articleSet：条の並び順の番号の集合（null ならすべて）。法域と条文の範囲は、この集合で絞る（session.js の eligibleFor）。
  */
 export function eligibleHoles(data, settings, articleSet = null) {
   const out = [];
@@ -131,6 +155,7 @@ function isEligible(hole, unit, mode, s) {
   if (mode === "choice" && hole.cat === "effect" && !hole.forms) return false;   // 効果は選択肢を作れたものだけ
   if (isBlock ? !s.blocks[hole.kind] : !s.cats[hole.cat]) return false;
   if (!s.locs[hole.loc]) return false;
+  if (unit.jun && s.jun === false) return false;                                   // 準用規定の条文を外したとき
   const inParen = isBlock ? hole.kind === "paren" || hole.paren !== null : hole.paren !== null;
   if (s.skeleton && inParen) return false;                                        // 骨格読み：かっこ書きの中は出さない
   if (s.parenScope === "outside" && inParen) return false;
@@ -216,6 +241,7 @@ const overlaps = (a, b) => a.start < b.end && b.start < a.end;
 /**
  * 選択肢（答えを含む）。効果は動詞を活用させた 4 つの形。それ以外は混同セット → 同じカテゴリの語の順にダミーを選ぶ。
  * 時期・かっこ末尾のように語が 3 つしかないセットは 3 択。
+ * data は穴のある法令の条文データ（混同セットと語の一覧は法令ごと。ほかの法令に固有の語はダミーに使わない）。
  */
 export function makeChoices(hole, data, rng, count = 4) {
   if (hole.cat === "effect" && hole.forms) return shuffle(unique(Object.values(hole.forms)), rng);

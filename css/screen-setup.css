@@ -5,6 +5,7 @@
 .screen[data-screen="setup"] .setup .opt { display: flex; align-items: center; gap: 8px; min-height: 44px; font-size: 15px; }
 .screen[data-screen="setup"] .setup .opt input { width: 20px; height: 20px; }
 .screen[data-screen="setup"] .opt-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 8px; }
+.screen[data-screen="setup"] .range-label { margin: 8px 0 4px; font-weight: 600; }
 .screen[data-screen="setup"] .setup-count { margin: 0; font-size: 13px; color: var(--muted); text-align: center; }
 .screen[data-screen="setup"] .setup-count strong, .screen[data-screen="setup"] .setup-count span { display: block; }
 .screen[data-screen="setup"] .setup-count strong { color: var(--text); font-size: 15px; }

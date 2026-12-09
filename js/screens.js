@@ -1,8 +1,8 @@
 // 画面「ホーム」「出題の設定」「結果」「設定・データ」。
 
 import * as db from "./db.js";
-import { BLOCK_KIND_NAMES, HOLE_CAT_NAMES, LOC_NAMES, PAREN_KIND_NAMES } from "./data.js";
-import { BLOCK_KINDS, COUNT_CHOICES, MODES, WORD_CATS, defaultSettings } from "./quiz.js";
+import { BLOCK_KIND_NAMES, HOLE_CAT_NAMES, LOC_NAMES, PAREN_KIND_NAMES, withLaw } from "./data.js";
+import { BLOCK_KINDS, COUNT_CHOICES, DEFAULT_LAWS, MODES, WORD_CATS, defaultSettings, upgradeSettings } from "./quiz.js";
 import { isGood } from "./quiz-screen.js";
 import {
   candidatesFor, currentSession, indexData, isResumable, isoWithOffset, loadCards, loadSettings, questionsDone,
@@ -25,12 +25,33 @@ export function applyFontSize(settings) {
   document.documentElement.dataset.fontSize = settings.fontSize;
 }
 
-function settingsSummary(s) {
-  const parts = [MODES[s.mode], s.multi ? "複数穴" : "1問1穴"];
+/** 法域で選んでいる法令（lib.laws の要素の配列）。 */
+const chosenLaws = (lib, s) => lib.laws.filter((x) => s.laws?.[x.key]);
+
+/** 法域が既定（特許法だけ）か。既定のときは、ホームの要約に法域を出さない（いままでと同じ表示）。 */
+const defaultLawChoice = (lib, s) => {
+  const keys = chosenLaws(lib, s).map((x) => x.key);
+  return keys.length === DEFAULT_LAWS.length && DEFAULT_LAWS.every((k) => keys.includes(k));
+};
+
+function settingsSummary(lib, s) {
+  const laws = chosenLaws(lib, s);
+  const parts = [];
+  if (!defaultLawChoice(lib, s)) parts.push(laws.length ? laws.map((x) => x.title).join("・") : "法域なし");
+  parts.push(MODES[s.mode], s.multi ? "複数穴" : "1問1穴");
   if (s.skeleton) parts.push("骨格読み");
   if ((s.range ?? "normal") !== "normal") parts.push(RANGES[s.range]);
-  if (s.articles.trim()) parts.push(`範囲 ${s.articles.trim()}`);
+  if (s.jun === false) parts.push("準用規定を除く");
+  const ranges = laws.filter((x) => (s.articleRanges?.[x.key] ?? "").trim());
+  for (const x of ranges) parts.push(`範囲 ${laws.length > 1 ? `${x.title} ` : ""}${s.articleRanges[x.key].trim()}`);
   return parts.join("・");
+}
+
+/** 法域で外している法令の、期限の来た復習（「（実用新案法 5件は法域で外しています）」。設計書 8.1 の 3）。 */
+function excludedDueText(lib, settings, status) {
+  const out = lib.laws.filter((x) => !settings.laws?.[x.key] && status.dueByLaw[x.title] > 0)
+    .map((x) => `${x.title} ${status.dueByLaw[x.title]}件`);
+  return out.length ? `（${out.join("・")}は法域で外しています）` : null;
 }
 
 const NO_QUESTION_TEXT = {
@@ -38,6 +59,7 @@ const NO_QUESTION_TEXT = {
   weak: "苦手な穴（最後に×・△だった穴など）は、いまの設定ではありません。",
   weakArticles: "苦手条文がないか、いまの出題の形・絞り込みで出せる穴がありません。",
   normal: "この設定で出題できる穴がありません（解いたことのない穴が残っていないか、絞り込みが狭すぎます）。",
+  noLaw: "法域が選ばれていません。「出題の設定」で、出題する法令を1つ以上選んでください。",
 };
 
 /**
@@ -46,69 +68,73 @@ const NO_QUESTION_TEXT = {
  *   - 途中のセッションがあれば、まず画面の中で確かめる（残りの問題が出なくなるため。設計書 5.1）
  *   - 出せる穴がなければ box に知らせる
  */
-export async function begin(data, box, overrides = {}, targets = null, force = false) {
+export async function begin(lib, box, overrides = {}, targets = null, force = false) {
   const current = await currentSession();
-  if (!force && isResumable(current, data)) {
+  if (!force && isResumable(current, lib)) {
     const rest = current.questions.length - questionsDone(current);
     box.replaceChildren(h("div", { class: "confirm-box", role: "status" },
       h("p", {}, `途中のセッション（${current.index + 1} / ${current.questions.length}問目）があります。`),
       h("p", { class: "small" }, `新しく始めると、残りの${rest}問は出題されません（答えた分の記録は残ります）。`),
       h("div", { class: "confirm-actions" },
-        h("button", { class: "primary", onclick: () => begin(data, box, overrides, targets, true) }, "新しく始める"),
+        h("button", { class: "primary", onclick: () => begin(lib, box, overrides, targets, true) }, "新しく始める"),
         h("a", { class: "button", href: "#/quiz" }, "続きから"))));
     return;
   }
   const settings = await loadSettings();
-  const session = await startSession(data, settings, overrides, targets);
+  const session = await startSession(lib, settings, overrides, targets);
   if (!session) {
-    const range = overrides.range ?? settings.range ?? "normal";
-    box.replaceChildren(h("p", { class: "warn", role: "status" }, NO_QUESTION_TEXT[range] ?? NO_QUESTION_TEXT.normal));
+    const merged = { ...settings, ...upgradeSettings(overrides) };     // startSession と同じ設定で、出せなかった理由を選ぶ
+    const range = merged.range ?? "normal";
+    const noLaw = range !== "weakArticles" && chosenLaws(lib, merged).length === 0;
+    box.replaceChildren(h("p", { class: "warn", role: "status" },
+      noLaw ? NO_QUESTION_TEXT.noLaw : NO_QUESTION_TEXT[range] ?? NO_QUESTION_TEXT.normal));
     return;
   }
   location.hash = location.hash === "#/quiz" ? "#/quiz?" : "#/quiz";
 }
 
 /** この設定で出題できる問題の最大の数（設計書 5.1）。cards：穴ID → card の Map。 */
-function maxFor(data, settings, weakStates, cards) {
-  const { eligible } = candidatesFor(data, settings, weakStates);
+function maxFor(lib, settings, weakStates, cards) {
+  const { eligible } = candidatesFor(lib, settings, weakStates);
   return maxQuestions(eligible, cards, settings, localDate());
 }
 
 // ---------------------------------------------------------------- ホーム
 
-export async function renderHome(root, data, flash = null) {
+export async function renderHome(root, lib, flash = null) {
   const settings = await loadSettings();
   applyFontSize(settings);
   const session = await currentSession();
-  const resumable = isResumable(session, data);
-  const law = data.law;
-  const status = await reviewStatus(data);
+  const resumable = isResumable(session, lib);
+  const status = await reviewStatus(lib, settings);
   const backup = await loadBackupState();
   const weakStates = await loadArticleStats();
-  const weakCount = weakArticleList(weakStates.values(), articleIndexOf(data)).length;
-  const max = maxFor(data, settings, weakStates, new Map(status.cards.map((c) => [c.holeId, c])));
+  const weakCount = weakArticleList(weakStates.values(), articleIndexOf(lib)).length;
+  const max = maxFor(lib, settings, weakStates, new Map(status.cards.map((c) => [c.holeId, c])));
   const startNote = max === 0 ? "・この設定では出題できる問題がありません" : max < settings.count ? `・この設定では最大${max}問` : "";
   const message = h("div", { class: "start-message" });
   const exportFromHome = async () => {
-    const result = await exportRecords(data);
-    renderHome(root, data, result);
+    const result = await exportRecords(lib);
+    renderHome(root, lib, result);
   };
-  // 条文データが新しい版になったら、1 回だけ知らせる（設計書 6.1）
-  const seenRevision = await db.getSetting("seenRevision");
-  if (seenRevision !== law.revisionId) await db.setSetting("seenRevision", law.revisionId);
-  const lawChanged = seenRevision && seenRevision !== law.revisionId;
+  const { changed, added } = await checkRevisions(lib);
+  const excluded = excludedDueText(lib, settings, status);
   root.replaceChildren(
     appBar("条文穴埋め", null),
     h("main", { class: "home" },
       flash ? h("p", { class: `data-flash ${flash.ok ? "ok" : "ng"}`, role: "status" }, flash.text) : null,
       updateNotice(),
-      lawChanged ? h("p", { class: "home-notice", role: "status" },
-        `条文データが新しい版になりました（施行日 ${law.enforcementDate}）。`
+      changed.length ? h("p", { class: "home-notice", role: "status" },
+        `条文データが新しい版になりました（${changed.map((x) => `${x.title} 施行日 ${x.law.enforcementDate}`).join("、")}）。`
         + "改正で穴がなくなった学習履歴は「設定・データ」で確かめられます。") : null,
-      h("p", { class: "home-law" }, `${law.title}　施行日 ${law.enforcementDate} の版`),
+      added.length ? h("p", { class: "home-notice", role: "status" },
+        `${added.map((x) => x.title).join("・")}の条文を追加しました。「出題の設定」の「法域」で選ぶと出題されます。`) : null,
+      h("p", { class: "home-law" }, ...lib.laws.flatMap((x, i) => [i ? h("br") : null,
+        `${x.title}　施行日 ${x.law.enforcementDate} の版`]).filter(Boolean)),
       db.persistent ? null : h("p", { class: "warn" }, "このブラウザでは学習記録を保存できません（プライベートブラウズなど）。画面を閉じると記録が消えます。"),
       h("div", { class: "home-review" },
         h("p", { class: "home-due" }, "今日の復習 ", h("strong", {}, `${status.due}`), " 件"),
+        excluded ? h("p", { class: "muted small home-excluded" }, excluded) : null,
         h("p", { class: "muted small" }, `これまでに解いた穴 ${status.learned} か所`),
         backup.records > 0 ? h("p", { class: "muted small" }, `最終バックアップ：${lastBackupText(backup)}`) : null),
       backupNotice(backup, exportFromHome),
@@ -116,10 +142,10 @@ export async function renderHome(root, data, flash = null) {
       h("div", { class: "home-actions" },
         resumable ? h("a", { class: "button primary wide", href: "#/quiz" },
           `続きから（${session.index + 1} / ${session.questions.length}問目）`) : null,
-        status.due > 0 ? h("button", { class: resumable ? "wide" : "primary wide", onclick: () => begin(data, message, { range: "due" }) },
+        status.due > 0 ? h("button", { class: resumable ? "wide" : "primary wide", onclick: () => begin(lib, message, { range: "due" }) },
           "今日の復習をする", h("small", {}, `${MODES[settings.mode]}・期限の来た穴を最大${settings.count}問`)) : null,
-        h("button", { class: resumable || status.due > 0 ? "wide" : "primary wide", onclick: () => begin(data, message) },
-          `${settings.count}問を始める`, h("small", {}, settingsSummary(settings) + startNote)),
+        h("button", { class: resumable || status.due > 0 ? "wide" : "primary wide", onclick: () => begin(lib, message) },
+          `${settings.count}問を始める`, h("small", {}, settingsSummary(lib, settings) + startNote)),
         h("a", { class: "button wide", href: "#/setup" }, "出題の設定"),
         h("a", { class: "button wide", href: "#/weak" }, `苦手条文（${weakCount}条）`),
         h("a", { class: "button wide", href: "#/weekly" }, "週次レポート"),
@@ -128,22 +154,43 @@ export async function renderHome(root, data, flash = null) {
   );
 }
 
+/**
+ * 条文データの版が変わった法令と、新しく足した法令（ホームに 1 回だけ知らせる。設計書 6.1・8.1）。
+ * 見た版は設定 seenRevisions（法令名 → 改正ID）に入れる。法令が 1 つだったころの seenRevision（特許法の改正ID）も読む。
+ * まだ何も見ていない（初めて開いた）ときは、何も知らせない。
+ */
+async function checkRevisions(lib) {
+  const old = await db.getSetting("seenRevision");
+  const seen = (await db.getSetting("seenRevisions")) ?? (old ? { [lib.laws[0].title]: old } : {});
+  const first = Object.keys(seen).length === 0;
+  const changed = first ? [] : lib.laws.filter((x) => seen[x.title] && seen[x.title] !== x.law.revisionId);
+  const added = first ? [] : lib.laws.filter((x) => !seen[x.title]);
+  const now = Object.fromEntries(lib.laws.map((x) => [x.title, x.law.revisionId]));
+  if (lib.laws.some((x) => seen[x.title] !== now[x.title])) await db.setSetting("seenRevisions", { ...seen, ...now });
+  return { changed, added };
+}
+
 // ---------------------------------------------------------------- 出題の設定
 
-export async function renderSetup(root, data) {
+/** 条文の範囲の入力欄の例（法令ごと）。 */
+const RANGE_EXAMPLES = { patent: "例：29〜39、68、48の3（空欄ならすべて）", utility: "例：1〜14、37（空欄ならすべて）" };
+
+export async function renderSetup(root, lib) {
   let settings = await loadSettings();
   applyFontSize(settings);
   const cards = await loadCards();
   const weakStates = await loadArticleStats();
   const today = localDate();
   const holeCount = h("p", { class: "setup-count", role: "status" });
-  const rangeError = h("p", { class: "warn small" });
+  const rangeErrors = new Map();           // 法令の key → 条文の範囲の読めなかった部分を出す場所
+  const lawError = h("p", { class: "warn small" });
   const startBox = h("div", { class: "start-message" });
-  const startButton = h("button", { class: "primary wide", onclick: () => begin(data, startBox) });
+  const startButton = h("button", { class: "primary wide", onclick: () => begin(lib, startBox) });
+  const several = lib.laws.length > 1;
 
   // 出題できる最大の問題数を、その場で表示する（設計書 5.1）
   const update = () => {
-    const { eligible, errors } = candidatesFor(data, settings, weakStates);
+    const { eligible, errors } = candidatesFor(lib, settings, weakStates);
     const groups = new Set(eligible.map((e) => e.hole.group));
     const max = maxQuestions(eligible, cards, settings, today);
     holeCount.replaceChildren(...present([
@@ -155,7 +202,12 @@ export async function renderSetup(root, data) {
     startButton.textContent = max > 0 ? `この設定で${Math.min(settings.count, max)}問` : "この設定では出題できません";
     startButton.disabled = max === 0;
     startBox.replaceChildren();
-    rangeError.textContent = errors.length ? `条文の範囲で読めなかった部分：${errors.join("、")}` : "";
+    for (const [key, el] of rangeErrors) {
+      const parts = errors.find((x) => x.key === key)?.parts ?? [];
+      el.textContent = parts.length ? `条文の範囲で読めなかった部分：${parts.join("、")}` : "";
+    }
+    lawError.textContent = chosenLaws(lib, settings).length || settings.range === "weakArticles"
+      ? "" : "法域を1つ以上選んでください。";
     saveSettings(settings);
     applyFontSize(settings);
   };
@@ -167,12 +219,41 @@ export async function renderSetup(root, data) {
     h("input", { type: "checkbox", checked: !!obj[key], onchange: (e) => { obj[key] = e.target.checked; update(); } }),
     label, extra);
 
+  // 条文の範囲は法令ごとの欄（法域で選んだ法令だけ表示する。設計書 8.1 の 3）
+  const rangeInputs = () => {
+    rangeErrors.clear();
+    const shown = chosenLaws(lib, settings);
+    if (!shown.length) return [h("p", { class: "muted small" }, "法域を選ぶと、ここで法令ごとに条文の範囲を指定できます。")];
+    return shown.flatMap((x) => {
+      const error = h("p", { class: "warn small" });
+      rangeErrors.set(x.key, error);
+      const label = several ? `${x.title}の条文の範囲` : "条文の範囲";
+      return [
+        several ? h("p", { class: "range-label small" }, label) : null,
+        h("input", { type: "text", class: "answer-input", value: settings.articleRanges[x.key] ?? "", "aria-label": label,
+          placeholder: RANGE_EXAMPLES[x.key] ?? "例：1〜10、15（空欄ならすべて）",
+          oninput: (e) => { settings.articleRanges[x.key] = e.target.value; update(); } }),
+        error,
+      ].filter(Boolean);
+    });
+  };
+
   const render = () => {
     const isWord = settings.mode === "choice" || settings.mode === "input" || settings.mode === "self";
     const isBlock = settings.mode === "order" || settings.mode === "self";
     root.replaceChildren(
       appBar("出題の設定", "#/"),
       h("main", { class: "setup" },
+        several ? h("fieldset", {}, h("legend", {}, "法域"),
+          h("div", { class: "opt-grid" }, ...lib.laws.map((x) => h("label", { class: "opt" },
+            h("input", { type: "checkbox", checked: !!settings.laws[x.key],
+              onchange: (e) => { settings.laws[x.key] = e.target.checked; update(); render(); } }),
+            x.title))),
+          h("p", { class: "muted small" }, "複数選ぶと、選んだ法令の穴をまとめて出題します（穴の多い特許法が多めに出ます）。"
+            + "今日の復習も、選んだ法令の分だけ出します。"),
+          settings.range === "weakArticles"
+            ? h("p", { class: "muted small" }, "苦手条文のときは、法域は使いません（対象は苦手条文の一覧です）。") : null,
+          lawError) : null,
         h("fieldset", {}, h("legend", {}, "出題の形"),
           ...Object.entries(MODES).map(([k, label]) => radio("mode", k, label, settings.mode, (v) => { settings.mode = v; }))),
         h("fieldset", {}, h("legend", {}, "1回の問題数"),
@@ -206,13 +287,15 @@ export async function renderSetup(root, data) {
             k === "ref" ? h("small", { class: "muted" }, "（既定では出さない）") : null)))) : null,
         isBlock ? h("fieldset", {}, h("legend", {}, "ブロック穴"),
           h("div", { class: "opt-grid" }, ...BLOCK_KINDS.map((k) => check(settings.blocks, k, BLOCK_KIND_NAMES[k])))) : null,
+        h("fieldset", {}, h("legend", {}, "準用規定"),
+          check(settings, "jun", "準用規定の条文も出す"),
+          h("p", { class: "muted small" }, "準用規定は、本文が「…準用する。」で終わる項・号です（出題画面に「準用」の印が付きます）。"
+            + "穴のほとんどは条番号で、条番号は既定では出しません。")),
         h("fieldset", {}, h("legend", {}, "条文の範囲"),
-          h("input", { type: "text", class: "answer-input", value: settings.articles, placeholder: "例：29〜39、68、48の3（空欄ならすべて）",
-            oninput: (e) => { settings.articles = e.target.value; update(); } }),
+          ...rangeInputs(),
           h("p", { class: "muted small" }, "「29-39」は範囲、「48-3」は48条の3として読みます。"),
           settings.range === "weakArticles"
-            ? h("p", { class: "muted small" }, "苦手条文のときは、条文の範囲は使いません（対象は苦手条文の一覧です）。") : null,
-          rangeError),
+            ? h("p", { class: "muted small" }, "苦手条文のときは、条文の範囲は使いません（対象は苦手条文の一覧です）。") : null),
         h("fieldset", {}, h("legend", {}, "文字の大きさ"),
           radio("font", "small", "小", settings.fontSize, (v) => { settings.fontSize = v; }),
           radio("font", "medium", "中", settings.fontSize, (v) => { settings.fontSize = v; }),
@@ -228,13 +311,13 @@ export async function renderSetup(root, data) {
 
 // ---------------------------------------------------------------- 結果
 
-export async function renderResult(root, data) {
+export async function renderResult(root, lib) {
   const session = await currentSession();
   if (!session) {
     location.hash = "#/";
     return;
   }
-  const { units, holes } = indexData(data);
+  const { units, holes } = indexData(lib);
   const answers = session.answers;
   const scored = answers.filter((a) => !a.self);
   const correct = scored.filter((a) => a.correct).length;
@@ -267,7 +350,7 @@ export async function renderResult(root, data) {
         return h("li", { class: isGood(a) ? "good" : "bad" },
           h("p", { class: "result-head" },
             h("span", { class: "mark" }, a.self ? { o: "○", d: "△", x: "×" }[a.self] : a.correct ? "○" : "×"), " ",
-            h("strong", {}, info.unit.ref), " ",
+            h("strong", {}, withLaw(info.article, info.unit.ref)), " ",
             h("span", { class: "muted" }, hole.type === "block" ? BLOCK_KIND_NAMES[hole.kind] : HOLE_CAT_NAMES[hole.cat])),
           h("p", { class: "result-text" }, sentenceWithHole(info.unit, hole)),
           !isGood(a) && a.given && !a.self ? h("p", { class: "muted small" }, `あなたの答え：${a.given}`) : null,
@@ -275,7 +358,7 @@ export async function renderResult(root, data) {
       }))),
     h("footer", { class: "answer-bar" },
       startBox,
-      h("button", { class: "primary wide", onclick: () => begin(data, startBox, request?.settings ?? {}, request?.targets ?? null) },
+      h("button", { class: "primary wide", onclick: () => begin(lib, startBox, request?.settings ?? {}, request?.targets ?? null) },
         `同じ設定でもう${count}問`),
       h("a", { class: "button wide", href: "#/" }, "ホームへ")),
   );
@@ -296,31 +379,37 @@ function sentenceWithHole(unit, hole) {
 
 // ---------------------------------------------------------------- 設定・データ
 
-export async function renderData(root, data, flash = null) {
+export async function renderData(root, lib, flash = null) {
   const settings = await loadSettings();
   applyFontSize(settings);
-  const law = data.law;
-  const status = await reviewStatus(data);
-  const { holes } = indexData(data);
+  const status = await reviewStatus(lib);           // 全法令の分（法域に関係なく）
+  const { holes } = indexData(lib);
   const live = status.cards.filter((c) => holes.has(c.holeId));
   const byStage = INTERVALS.map((days, i) => [i + 1, days, live.filter((c) => c.stage === i + 1).length]);
-  const orphans = [...status.orphans].sort((a, b) => (a.articleNum ?? "").localeCompare(b.articleNum ?? "", "ja", { numeric: true }));
+  const lawOrder = (c) => lib.laws.findIndex((x) => x.title === c.law);
+  const orphans = [...status.orphans].sort((a, b) => lawOrder(a) - lawOrder(b)
+    || (a.articleNum ?? "").localeCompare(b.articleNum ?? "", "ja", { numeric: true }));
   const row = (k, v) => [h("dt", {}, k), h("dd", {}, v)];
   const usage = await usageMB();
+  // 期限の来た復習の法令ごとの内訳（法令が 2 つ以上あるとき）
+  const dueDetail = lib.laws.length > 1 ? `（${lib.laws.map((x) => `${x.title} ${status.dueByLaw[x.title]}`).join("・")}）` : "";
+  const lawRows = (law) => [
+    ...row("法令", `${law.title}（${law.lawNum}）`),
+    ...row("施行日", law.enforcementDate),
+    ...row("改正ID", law.revisionId),
+    ...row("基準日", law.baseDate ?? "指定なし（現行）"),
+    ...row("取得日", String(law.fetchedAt).slice(0, 10)),
+    ...row("生成日", String(law.builtAt).slice(0, 16).replace("T", " ")),
+  ];
 
   root.replaceChildren(
     appBar("設定・データ", "#/"),
     h("main", { class: "data" },
       flash ? h("p", { class: `data-flash ${flash.ok ? "ok" : "ng"}`, role: "status" }, flash.text) : null,
-      await recordsSection(root, data),
+      await recordsSection(root, lib),
       h("section", {}, h("h2", {}, "条文データの版"),
+        ...lib.laws.map((x) => h("dl", { class: "data-list" }, ...lawRows(x.law))),
         h("dl", { class: "data-list" },
-          row("法令", `${law.title}（${law.lawNum}）`),
-          row("施行日", law.enforcementDate),
-          row("改正ID", law.revisionId),
-          row("基準日", law.baseDate ?? "指定なし（現行）"),
-          row("取得日", String(law.fetchedAt).slice(0, 10)),
-          row("生成日", String(law.builtAt).slice(0, 16).replace("T", " ")),
           row("出典", h("a", { href: "https://laws.e-gov.go.jp/", target: "_blank", rel: "noopener" }, "e-Gov法令検索（デジタル庁）")))),
       h("section", {}, h("h2", {}, "アプリの版"),
         updateStatus(),
@@ -329,7 +418,7 @@ export async function renderData(root, data, flash = null) {
         appVersion ? null : h("p", { class: "muted small" }, "公開版の作り方と公開のしかたは README「公開（GitHub Pages）」を見てください。")),
       h("section", {}, h("h2", {}, "復習の状態"),
         h("dl", { class: "data-list" },
-          row("今日の復習", `${status.due} 件`),
+          row("今日の復習", `${status.due} 件${dueDetail}`),
           row("解いたことのある穴", `${status.learned} か所`),
           ...byStage.flatMap(([stage, days, n]) => row(`段階 ${stage}（${days}日ごと）`, `${n} か所`)))),
       h("section", {}, h("h2", {}, `対応する穴がなくなった履歴（${orphans.length} 件）`),
@@ -349,16 +438,16 @@ export async function renderData(root, data, flash = null) {
 
 // ---------------------------------------------------------------- 学習記録の管理（書き出し・読み込み・すべて消す）
 
-async function recordsSection(root, data) {
+async function recordsSection(root, lib) {
   const stores = Object.fromEntries(await Promise.all(STORE_NAMES.map(async (n) => [n, await db.getAll(n)])));
   const countText = (counts) => `解答の記録 ${counts.attempts} 件・復習の状態 ${counts.cards} か所・`
     + `出題中のセッション ${counts.sessions} 件・設定 ${counts.settings} 件`;
   const counts = Object.fromEntries(STORE_NAMES.map((n) => [n, stores[n].length]));
   const panel = h("div", { class: "records-panel" });          // 読み込み・消すときの確認を出す場所
-  const done = (text, ok = true) => renderData(root, data, { text, ok });
+  const done = (text, ok = true) => renderData(root, lib, { text, ok });
   const backup = await loadBackupState();
-  const exportHere = async () => renderData(root, data, await exportRecords(data));
-  const downloadHere = async () => renderData(root, data, await exportRecords(data, { share: false }));
+  const exportHere = async () => renderData(root, lib, await exportRecords(lib));
+  const downloadHere = async () => renderData(root, lib, await exportRecords(lib, { share: false }));
   const shareable = canShareBackup();
   const askAgain = async () => {
     const granted = await requestPersistenceAgain();
@@ -379,7 +468,8 @@ async function recordsSection(root, data) {
         return;
       }
       const sm = result.summary;
-      const otherVersion = sm.revisionId !== data.law.revisionId;
+      // 書き出したときの条文データの版が、いまと違う法令があるか（法令の一覧のない古いファイルは特許法だけ）
+      const otherVersion = sm.laws.some((x) => lib.byTitle.get(x.title)?.law.revisionId !== x.revisionId);
       panel.replaceChildren(h("div", { class: "confirm-box" },
         h("p", {}, h("strong", {}, file.name)),
         h("p", { class: "small" }, `書き出した日時 ${String(sm.exportedAt).slice(0, 16).replace("T", " ")}　${sm.law}`),
@@ -485,10 +575,10 @@ const canShareBackup = () => shareableFile("{}", backupFileName(), navigator) !=
  *   - それ以外（PC・共有できないブラウザ・share: false）は、ダウンロードのフォルダに保存する。押した時点で記録する
  *   - 最終バックアップの日時は、ファイルの中の設定にも入れる（読み込んだあとも残る）
  */
-async function exportRecords(data, { share = true } = {}) {
+async function exportRecords(lib, { share = true } = {}) {
   const at = isoWithOffset();
   const stores = Object.fromEntries(await Promise.all(STORE_NAMES.map(async (n) => [n, await db.getAll(n)])));
-  const json = JSON.stringify(buildBackup(withBackupTime(stores, at), data.law, at));
+  const json = JSON.stringify(buildBackup(withBackupTime(stores, at), lib.laws.map((x) => x.law), at));
   const name = backupFileName();
   const kb = Math.ceil(new Blob([json]).size / 1024);
   const file = share ? shareableFile(json, name, navigator) : null;

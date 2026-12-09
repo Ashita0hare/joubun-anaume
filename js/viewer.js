@@ -3,11 +3,12 @@
 // 配置：PC は 3 列（左：検索と条の一覧／中央：条文／右：表示・凡例・詳細）。
 //       スマホ（幅が狭いとき）は 1 列。上に検索欄、条の一覧は「≡」で開く引き出し、
 //       表示・凡例と詳細は画面下から出るパネル、前後の条への移動は画面下のボタン。
+// 法令ごとに 1 つ作る（main.js）。法令は条の一覧の上の「法令」で切り替える（URL は #/view/<法令の key>/<条番号>）。
 
 import { countCut, nestRanges, renderAnnotated, unitRanges } from "./annotate.js";
 import {
   BLOCK_KIND_NAMES, EFFECT_NAMES, HOLE_CAT_NAMES, LOC_NAMES, PAREN_KIND_NAMES, UNIT_KIND_NAMES, articleFeatures,
-  holeFilterKey, holeName, normalizeArticleInput, parenKindKey, parenKindName, relativeRef,
+  holeFilterKey, holeName, normalizeArticleInput, parenKindKey, parenKindName, relativeRef, viewHash,
 } from "./data.js";
 
 import { h, present } from "./ui.js";
@@ -33,9 +34,12 @@ const TOGGLES = [
 ];
 
 export class ViewerScreen {
-  constructor(root, data) {
+  /** data：1 つの法令の条文データ。lawKey：その法令の key、laws：切り替えられる法令（data.js の makeLibrary の laws）。 */
+  constructor(root, data, { lawKey = "patent", laws = [] } = {}) {
     this.root = root;
     this.data = data;
+    this.lawKey = lawKey;
+    this.laws = laws;
     this.articles = data.articles;
     this.byNum = new Map(this.articles.map((a) => [a.num, a]));
     this.features = new Map(this.articles.map((a) => [a.num, articleFeatures(a)]));
@@ -56,6 +60,10 @@ export class ViewerScreen {
       FILTERS.filter(([key]) => key !== "holes" || this.hasHoles)
         .map(([key, label]) => h("option", { value: key }, label)));
     this.filterCount = h("span", { class: "filter-count" });
+    // 法令の切り替え（2 つ以上の法令があるとき）。切り替えた法令の最初の条を表示する
+    this.lawSelect = this.laws.length > 1 ? h("select", { "aria-label": "法令", onchange: (e) => { location.hash = viewHash(e.target.value, ""); } },
+      this.laws.map((x) => h("option", { value: x.key, selected: x.key === this.lawKey }, x.title))) : null;
+    const lawSelect = this.lawSelect ? h("label", { class: "law-select" }, "法令", this.lawSelect) : null;
     this.list = h("nav", { class: "article-list", "aria-label": "条の一覧" });
     this.main = h("main", { class: "article-view", onclick: (e) => this.onTextClick(e) });
     this.detail = h("div", { class: "detail-body" }, h("p", { class: "muted" }, "条文の色の付いた部分をクリック（タップ）すると、ここに詳細を表示します。"));
@@ -91,6 +99,7 @@ export class ViewerScreen {
         this.searchInput, h("button", { type: "submit" }, "表示"), this.searchMessage),
       h("aside", { class: "sidebar", "aria-label": "条の一覧" },
         h("div", { class: "drawer-head" }, h("span", {}, "条の一覧"), closeButton()),
+        lawSelect,
         h("div", { class: "filter" }, this.filterSelect, this.filterCount),
         this.list),
       this.main,
@@ -195,7 +204,7 @@ export class ViewerScreen {
       if (ch !== chapter) { items.push(h("h3", {}, ch)); chapter = ch; section = null; }
       if (sec && sec !== section) { items.push(h("h4", {}, sec)); section = sec; }
       const caption = (article.caption ?? "").replace(/^（|）$/g, "");
-      items.push(h("a", { href: `#/view/${encodeURIComponent(article.num)}`, "data-num": article.num,
+      items.push(h("a", { href: viewHash(this.lawKey, article.num), "data-num": article.num,
         class: article.num === this.current?.num ? "current" : null },
         article.label, caption ? h("small", {}, caption) : null));
     }
@@ -208,14 +217,14 @@ export class ViewerScreen {
     this.renderList();
     // 表示中の条が絞り込みから外れたら、絞り込み後の最初の条を表示する
     const list = this.filtered();
-    if (list.length && !list.includes(this.current)) location.hash = `#/view/${encodeURIComponent(list[0].num)}`;
+    if (list.length && !list.includes(this.current)) location.hash = viewHash(this.lawKey, list[0].num);
   }
 
   search() {
     const num = normalizeArticleInput(this.searchInput.value);
     if (this.byNum.has(num)) {
       this.searchMessage.textContent = "";
-      location.hash = `#/view/${encodeURIComponent(num)}`;
+      location.hash = viewHash(this.lawKey, num);
     } else {
       this.searchMessage.textContent = `「${this.searchInput.value}」の条は見つかりません（削除された条は表示しません）`;
     }
@@ -233,7 +242,7 @@ export class ViewerScreen {
     const list = this.filtered();
     const i = list.indexOf(this.current);
     const next = list[i + delta];
-    if (next) location.hash = `#/view/${encodeURIComponent(next.num)}`;
+    if (next) location.hash = viewHash(this.lawKey, next.num);
   }
 
   // ---------------------------------------------------------------- 条の表示
@@ -242,11 +251,12 @@ export class ViewerScreen {
   show(num) {
     const article = this.byNum.get(num) ?? this.filtered()[0] ?? this.articles[0];
     this.current = article;
+    if (this.lawSelect) this.lawSelect.value = this.lawKey;     // ほかの法令に切り替えてから戻ってきたとき
     this.closeOverlays();
     for (const a of this.list.querySelectorAll("a")) a.classList.toggle("current", a.dataset.num === article.num);
     this.scrollListToCurrent();
     this.renderArticle(article);
-    document.title = `${article.label} | 条文閲覧`;
+    document.title = `${this.data.law.title} ${article.label} | 条文閲覧`;
   }
 
   renderArticle(article) {

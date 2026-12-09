@@ -13,7 +13,7 @@ import {
 } from "./weekly.js";
 
 /** requested は URL の日付（なければ、今日から決まる週）。今週より先の週は出さない。 */
-export async function renderWeekly(root, data, requested = null) {
+export async function renderWeekly(root, lib, requested = null) {
   applyFontSize(await loadSettings());
   const today = localDate();
   const thisWeek = mondayOf(today);
@@ -21,9 +21,9 @@ export async function renderWeekly(root, data, requested = null) {
   if (start > thisWeek) start = thisWeek;
   // その週の解答だけを読む（answeredAt は "YYYY-MM-DDThh:mm:ss+09:00" なので、日付の文字列で範囲を決められる）
   const attempts = await db.getRange("attempts", "answeredAt", start, addDays(start, 7));
-  const articles = articleIndexOf(data);
+  const articles = articleIndexOf(lib);
   const report = buildWeekly(attempts, start, articles, isoWithOffset());
-  const text = weeklyText(report, articles, data.law);
+  const text = weeklyText(report, articles, lib.laws.map((x) => x.law));
 
   const status = h("p", { class: "weekly-status", role: "status" });
   const fallback = h("div");

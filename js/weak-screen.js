@@ -1,8 +1,10 @@
 // 画面 10「苦手条文」（設計書 5.2）：これまでの誤答が 2 回以上の条文の一覧と、そこからの出題。
 //   - 一覧の項目：条文・誤答数（卒業したことがあれば累計も）・最後に間違えた日・卒業までの残り回数・出せる問題の数
 //   - 並び：誤答の多い順（既定）／条文の順
-//   - 出題：選んだ条文から／苦手条文のすべてから。出題の形・問題数・絞り込みは「出題の設定」のもの（条文の範囲は使わない）
+//   - 出題：選んだ条文から／苦手条文のすべてから。出題の形・問題数・絞り込みは「出題の設定」のもの（法域と条文の範囲は使わない）
+//   - 全法令の苦手条文を出す（条の前に法令名。設計書 8.1 の 3）
 
+import { viewHash } from "./data.js";
 import { MODES, eligibleHoles } from "./quiz.js";
 import { applyFontSize, begin } from "./screens.js";
 import { loadSettings } from "./session.js";
@@ -23,15 +25,15 @@ function pastLabel(at) {
   return `${m}月${d}日（${days <= 0 ? "今日" : days === 1 ? "昨日" : `${days}日前`}）`;
 }
 
-export async function renderWeak(root, data) {
+export async function renderWeak(root, lib) {
   const settings = await loadSettings();
   applyFontSize(settings);
   const states = await loadArticleStats();
-  const articles = articleIndexOf(data);
+  const articles = articleIndexOf(lib);
   // 出せる問題：いまの出題の形・絞り込みで、条ごとの語の数（同じ語は 1 セッションで 1 回までのため）
   const groupsByKey = new Map();
-  for (const e of eligibleHoles(data, settings, null)) {
-    const key = articleKey(data.law.title, e.article.num);
+  for (const e of eligibleHoles(lib, settings, null)) {
+    const key = articleKey(e.article.lawTitle, e.article.num);
     if (!groupsByKey.has(key)) groupsByKey.set(key, new Set());
     groupsByKey.get(key).add(e.hole.group);
   }
@@ -50,7 +52,7 @@ export async function renderWeak(root, data) {
         h("input", { type: "checkbox", checked: selected.has(s.key), disabled: n === 0, "aria-label": "この条文を選ぶ",
           onchange: (e) => { if (e.target.checked) selected.add(s.key); else selected.delete(s.key); render(); } }),
         h("span", { class: "weak-body" },
-          h("span", { class: "weak-name" }, `${info?.label ?? articleLabelOf(s.num)}${info?.caption ?? ""}`),
+          h("span", { class: "weak-name" }, `${s.law} ${info?.label ?? articleLabelOf(s.num)}${info?.caption ?? ""}`),
           // 項目の途中で折り返さないよう、項目ごとに分ける（折り返すのは項目の間だけ）
           h("span", { class: "weak-detail" },
             h("span", { class: "fact" }, `誤答 ${s.wrong}${s.wrongTotal > s.wrong ? `（累計 ${s.wrongTotal}）` : ""}`), " ",
@@ -59,7 +61,7 @@ export async function renderWeak(root, data) {
             h("span", { class: "fact" }, `卒業まで あと${remaining}回 `,
               h("span", { class: "weak-dots", "aria-hidden": "true" }, "●".repeat(s.streak) + "○".repeat(remaining))), " ",
             h("span", { class: "fact" }, n ? `出せる問題 ${n}` : "いまの出題の形では出せる問題がありません")))),
-      info ? h("a", { class: "weak-view", href: `#/view/${s.num}` }, "条文を読む") : null);
+      info ? h("a", { class: "weak-view", href: viewHash(info.lawKey, s.num) }, "条文を読む") : null);
   };
 
   const render = () => {
@@ -83,9 +85,9 @@ export async function renderWeak(root, data) {
       h("footer", { class: "answer-bar" },
         startBox,
         h("button", { class: "primary wide", disabled: !chosen.length,
-          onclick: () => begin(data, startBox, { range: "weakArticles" }, chosen) }, `選んだ条文から出題（${chosen.length}条）`),
+          onclick: () => begin(lib, startBox, { range: "weakArticles" }, chosen) }, `選んだ条文から出題（${chosen.length}条）`),
         h("button", { class: "wide", disabled: !anyAskable,
-          onclick: () => begin(data, startBox, { range: "weakArticles" }) }, `苦手条文から出題（すべて・${list.length}条）`)),
+          onclick: () => begin(lib, startBox, { range: "weakArticles" }) }, `苦手条文から出題（すべて・${list.length}条）`)),
     );
   };
   render();

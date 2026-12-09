@@ -39,10 +39,15 @@ export function articleLabelOf(num) {
   return `${head}条${rest.map((x) => `の${x}`).join("")}`;
 }
 
-/** 条文データの条の一覧（"法令名|条番号" → { title, label, caption, order }）。 */
+/**
+ * 条文データの条の一覧（"法令名|条番号" → { title, label, caption, order, lawKey, lawTitle }）。
+ * data は全法令をまとめたもの（data.js の makeLibrary。条に lawTitle がある）か、1 つの法令の条文データ。
+ */
 export function articleIndexOf(data) {
-  return new Map(data.articles.map((a, order) => [`${data.law.title}|${a.num}`,
-    { title: a.title, label: a.label, caption: a.caption ?? "", order }]));
+  return new Map(data.articles.map((a, order) => {
+    const law = a.lawTitle ?? data.law.title;
+    return [`${law}|${a.num}`, { title: a.title, label: a.label, caption: a.caption ?? "", order, lawKey: a.lawKey ?? null, lawTitle: law }];
+  }));
 }
 
 const inWeek = (attempt, start, end) => {
@@ -112,9 +117,10 @@ const percent = (correct, answered) => (answered ? `${Math.round((correct / answ
 
 /**
  * テキストの週次レポート（コピーして使う）。report は buildWeekly の戻り値。
- * law は いまの条文データの law（施行日を出すため）。
+ * laws は いまの条文データの law（法令名・改正ID・施行日）の配列（施行日を出すため。1 つなら配列でなくてもよい）。
  */
-export function weeklyText(report, articles, law) {
+export function weeklyText(report, articles, laws) {
+  const current = Array.isArray(laws) ? laws : [laws];
   const s = report.summary;
   const lines = [
     "条文穴埋め 週次レポート",
@@ -122,7 +128,8 @@ export function weeklyText(report, articles, law) {
   ];
   const revisions = Object.entries(report.law_revision_ids);
   for (const [title, revisionId] of revisions) {
-    const date = title === law.title && revisionId === law.revisionId ? `施行日 ${law.enforcementDate} の版、` : "";
+    const law = current.find((x) => x.title === title && x.revisionId === revisionId);
+    const date = law ? `施行日 ${law.enforcementDate} の版、` : "";
     lines.push(`条文データ：${title}（${date}改正ID ${revisionId}）`);
   }
   const self = s.by_mode.self;

@@ -1,7 +1,7 @@
 // 画面「出題」：選択式・入力式・自己採点・並べ替え。答えるボタンは画面の下（親指で押しやすい位置）に置く。
 
 import { nestRanges, renderAnnotated, unitRanges } from "./annotate.js";
-import { HOLE_CAT_NAMES, BLOCK_KIND_NAMES } from "./data.js";
+import { HOLE_CAT_NAMES, BLOCK_KIND_NAMES, withLaw } from "./data.js";
 import { isCorrectInput, numericPeriodUnit } from "./normalize.js";
 import { MODES, chipTexts, isCorrectOrder } from "./quiz.js";
 import {
@@ -14,13 +14,13 @@ const SELF_MARKS = [["o", "○", "覚えていた"], ["d", "△", "あいまい"
 const UNITS = ["年", "月", "日", "週間", "箇月", "時間"];
 
 export class QuizScreen {
-  /** weakStates：条の集計（stats.js の loadArticleStats）。苦手条文の印に使う。 */
-  constructor(root, data, session, weakStates = new Map()) {
+  /** lib：全法令の条文データ（data.js の makeLibrary）。weakStates：条の集計（stats.js の loadArticleStats）。苦手条文の印に使う。 */
+  constructor(root, lib, session, weakStates = new Map()) {
     this.root = root;
-    this.data = data;
+    this.lib = lib;
     this.session = session;
     this.weak = weakStates;
-    this.index = indexData(data);
+    this.index = indexData(lib);
     // 答えたあと「次へ」を押す前に中断していたら、答えた状態から再開する（同じ穴に二重に答えないように）
     const done = answerFor(session);
     this.state = done ? "answered" : "asking";   // asking（解答中）/ revealed（自己採点で答えを表示）/ answered（結果を表示）
@@ -44,7 +44,7 @@ export class QuizScreen {
     }
     const { unit, article } = this.unitInfo;
     const hole = this.index.holes.get(this.currentHoleId);
-    const weak = this.weak.get(articleKey(this.data.law.title, article.num));
+    const weak = this.weak.get(articleKey(article.lawTitle, article.num));
     // 出せる問題が設定の問題数に足りないときは、最初の問題で知らせる（設計書 5.1）
     const short = s.size && s.questions.length < s.size && s.index === 0 && s.sub === 0 && this.state === "asking";
     this.root.replaceChildren(
@@ -53,9 +53,10 @@ export class QuizScreen {
         short ? h("p", { class: "quiz-short small" },
           `この条件で出題できるのは${s.questions.length}問です（設定は${s.size}問）。`) : null,
         h("p", { class: "quiz-meta" },
-          h("span", { class: "quiz-ref" }, unit.ref), " ",
+          h("span", { class: "quiz-ref" }, withLaw(article, unit.ref)), " ",
           h("span", { class: "muted" }, article.caption ?? ""), " ",
           h("span", { class: "tag" }, hole.type === "block" ? BLOCK_KIND_NAMES[hole.kind] : HOLE_CAT_NAMES[hole.cat]),
+          unit.jun ? h("span", { class: "tag jun" }, "準用") : null,
           this.question.review ? h("span", { class: "tag review" }, "復習") : null,
           weak?.weak ? h("span", { class: "tag weak" }, `苦手条文　卒業まであと${remainingToGraduate(weak)}回`) : null,
           this.holeIds.length > 1 ? h("span", { class: "muted" }, `　穴 ${s.sub + 1} / ${this.holeIds.length}`) : null),
@@ -205,7 +206,7 @@ export class QuizScreen {
     if (this.saving || this.state === "answered") return;      // ボタンを続けて押したときに、二重に記録しない
     this.saving = true;
     try {
-      const { answer, article } = await recordAnswer(this.session, this.data, this.unitInfo, hole, result, given);
+      const { answer, article } = await recordAnswer(this.session, this.lib, this.unitInfo, hole, result, given);
       this.lastResult = answer;
       this.weak.set(article.key, article);
       this.state = "answered";
@@ -220,7 +221,7 @@ export class QuizScreen {
     const good = isGood(r);
     const label = r.self ? SELF_MARKS.find(([k]) => k === r.self)[1] : good ? "正解" : "不正解";
     const unit = this.unitInfo.unit;
-    const articleLabel = this.unitInfo.article.label;
+    const articleLabel = withLaw(this.unitInfo.article, this.unitInfo.article.label);
     const event = r.articleEvent === "graduated" ? `${articleLabel}を苦手条文から卒業しました（${GRADUATE_STREAK}回続けて正解）。`
       : r.articleEvent === "weak" ? `${articleLabel}が苦手条文に入りました（ホームの「苦手条文」で確かめられます）。` : null;
     return h("section", { class: `feedback ${good ? "good" : "bad"}` },

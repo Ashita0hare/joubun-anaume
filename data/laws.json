@@ -1,0 +1,7 @@
+{
+  "note": "アプリが読み込む法令の一覧（設計書 8.1 の 4）。並びは法域・条文閲覧の順。条文データは data/<key>.json。法令を足すときは、build_quiz_data.py --law <key> で条文データを作ってから、ここに足す。",
+  "laws": [
+    { "key": "patent", "title": "特許法" },
+    { "key": "utility", "title": "実用新案法" }
+  ]
+}

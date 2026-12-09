@@ -1,11 +1,13 @@
 // 出題のセッション（10〜100 問ひと組）を作る・保存する・解答を記録する。
 // セッションは IndexedDB の sessions に "current" として保存するので、途中でやめても再開できる。
 // 解答すると、その穴の復習の状態（cards：段階と次の復習日。srs.js）と、条の集計（stats：苦手条文。weak.js）も更新する。
+// lib は全法令の条文データをまとめたもの（data.js の makeLibrary）。条には法令の印（lawKey・lawTitle）が付いている。
 
 import * as db from "./db.js";
 import { normalizeArticleInput } from "./data.js";
 import {
-  chipTexts, eligibleHoles, makeChoices, parseArticleRange, seededRandom, shuffleChips, withDefaults,
+  chipTexts, eligibleHoles, makeChoices, parseArticleRange, seededRandom, selectedLaws, shuffleChips, upgradeSettings,
+  withDefaults,
 } from "./quiz.js";
 import { addDays, applyAnswer, gradeOf, isDue, localDate, orphanCards, planSession } from "./srs.js";
 import { loadArticleStats, statsMeta } from "./stats.js";
@@ -21,17 +23,21 @@ export function isoWithOffset(date = new Date()) {
     + `${pad(date.getMinutes())}:${pad(date.getSeconds())}${sign}${pad(Math.floor(Math.abs(offset) / 60))}:${pad(Math.abs(offset) % 60)}`;
 }
 
-/** データの索引（ユニットID → ユニット・条、穴ID → 穴）。 */
-export function indexData(data) {
+/** データの索引（ユニットID → ユニット・条、穴ID → 穴、穴ID → 法令名）。 */
+export function indexData(lib) {
   const units = new Map();
   const holes = new Map();
-  data.articles.forEach((article, articleIndex) => {
+  const holeLaws = new Map();
+  lib.articles.forEach((article, articleIndex) => {
     for (const unit of article.units) {
       units.set(unit.id, { unit, article, articleIndex });
-      for (const hole of unit.holes) holes.set(hole.id, hole);
+      for (const hole of unit.holes) {
+        holes.set(hole.id, hole);
+        holeLaws.set(hole.id, article.lawTitle);
+      }
     }
   });
-  return { units, holes };
+  return { units, holes, holeLaws };
 }
 
 export async function loadSettings() {
@@ -42,34 +48,55 @@ export async function saveSettings(settings) {
   await db.setSetting("quiz", settings);
 }
 
-/** 設定に合う穴の一覧と、条文の範囲の読めなかった部分。 */
-export function eligibleFor(data, settings) {
-  let articleSet = null;
-  let errors = [];
-  if (settings.articles.trim()) {
-    const range = parseArticleRange(settings.articles, data.articles, normalizeArticleInput);
-    articleSet = range.selected;
-    errors = range.errors;
+/**
+ * 設定に合う穴の一覧と、条文の範囲の読めなかった部分（設計書 8.1 の 3）。
+ *   - 法域で選んだ法令の条だけ。条文の範囲は法令ごとの欄（articleRanges）で、空ならその法令のすべての条
+ *   - errors：[{key, title, parts：読めなかった部分}]（読めなかった部分がある法令だけ）
+ */
+export function eligibleFor(lib, settings) {
+  const articleSet = new Set();
+  const errors = [];
+  for (const key of selectedLaws(settings, lib.laws.map((x) => x.key))) {
+    const law = lib.byKey.get(key);
+    const text = settings.articleRanges?.[key] ?? "";
+    const count = law.data.articles.length;
+    if (!text.trim()) {
+      for (let i = 0; i < count; i++) articleSet.add(law.offset + i);
+      continue;
+    }
+    const range = parseArticleRange(text, law.data.articles, normalizeArticleInput);
+    for (const i of range.selected) articleSet.add(law.offset + i);
+    if (range.errors.length) errors.push({ key, title: law.title, parts: range.errors });
   }
-  return { eligible: eligibleHoles(data, settings, articleSet), errors };
+  return { eligible: eligibleHoles(lib, settings, articleSet), errors };
 }
 
 /**
  * 出題の候補（設計書 5.1・5.2）。戻り値 { eligible, errors, articleOrder }。
- *   苦手条文（range が weakArticles）のときは、対象の条の穴だけにする（条文の範囲の欄は使わない）。
+ *   苦手条文（range が weakArticles）のときは、対象の条の穴だけにする（法域と条文の範囲の欄は使わない。対象は苦手条文の一覧）。
  *   対象は targets（"法令名|条番号" の配列。一覧で選んだ条）、なければ苦手条文のすべて（誤答の多い順）。
  *   weakStates：条の集計（loadArticleStats）。苦手条文のときだけ使う
  */
-export function candidatesFor(data, settings, weakStates = new Map(), targets = null) {
-  if ((settings.range ?? "normal") !== "weakArticles") return { ...eligibleFor(data, settings), articleOrder: [] };
-  const index = new Map(data.articles.map((a, i) => [articleKey(data.law.title, a.num), i]));
-  const keys = targets ?? weakArticleList(weakStates.values(), articleIndexOf(data)).map((s) => s.key);
+export function candidatesFor(lib, settings, weakStates = new Map(), targets = null) {
+  if ((settings.range ?? "normal") !== "weakArticles") return { ...eligibleFor(lib, settings), articleOrder: [] };
+  const index = new Map(lib.articles.map((a, i) => [articleKey(a.lawTitle, a.num), i]));
+  const keys = targets ?? weakArticleList(weakStates.values(), articleIndexOf(lib)).map((s) => s.key);
   const articleOrder = keys.map((k) => index.get(k)).filter((i) => i !== undefined);
-  return { eligible: eligibleHoles(data, settings, new Set(articleOrder)), errors: [], articleOrder };
+  return { eligible: eligibleHoles(lib, settings, new Set(articleOrder)), errors: [], articleOrder };
 }
 
+/**
+ * セッションで使った法令の条文データの版（法令名 → 改正ID）。
+ * 法令が 1 つだったころのセッションは law と revisionId（特許法）だけを持つ。
+ */
+export const sessionRevisions = (session) => session.revisions ?? (session.law ? { [session.law]: session.revisionId } : {});
+
+/** セッションの条文データの版が、いまと同じか（違えば、穴がなくなっているかもしれないので再開しない）。 */
+export const sameRevisions = (session, lib) => Object.entries(sessionRevisions(session))
+  .every(([title, revisionId]) => lib.byTitle.get(title)?.law.revisionId === revisionId);
+
 /** 続きから再開できるセッションか（終わっていない・条文データの版が同じ）。 */
-export const isResumable = (session, data) => !!session && !session.finishedAt && session.revisionId === data.law.revisionId;
+export const isResumable = (session, lib) => !!session && !session.finishedAt && sameRevisions(session, lib);
 
 /** 答えた問題の数（複数穴の問題は、1 つでも答えていれば数える）。 */
 export const questionsDone = (session) => new Set(session.answers.map((a) => a.q)).size;
@@ -97,15 +124,23 @@ export async function loadCards() {
   return new Map((await db.getAll("cards")).map((c) => [c.holeId, c]));
 }
 
-/** 今日が期限の復習の数と、対応する穴がなくなった履歴（孤児）。 */
-export async function reviewStatus(data) {
-  const cards = await db.getAll("cards");
-  const { holes } = indexData(data);
-  const today = localDate();
-  const orphans = orphanCards(cards, new Set(holes.keys()));
-  const orphanIds = new Set(orphans.map((c) => c.holeId));
-  const due = cards.filter((c) => !orphanIds.has(c.holeId) && isDue(c, today)).length;
-  return { due, orphans, learned: cards.length - orphans.length, cards };
+/**
+ * 今日が期限の復習の数と、対応する穴がなくなった履歴（孤児）。
+ *   dueByLaw：法令名 → 期限の来た穴の数（孤児は数えない）
+ *   due：法域で選んだ法令の分だけ（settings がなければ全法令。設計書 8.1 の 3）
+ */
+export function reviewCounts(lib, cards, settings = null, today = localDate()) {
+  const { holeLaws } = indexData(lib);
+  const orphans = orphanCards(cards, new Set(holeLaws.keys()));
+  const dueByLaw = Object.fromEntries(lib.laws.map((x) => [x.title, 0]));
+  for (const c of cards) if (holeLaws.has(c.holeId) && isDue(c, today)) dueByLaw[holeLaws.get(c.holeId)] += 1;
+  const chosen = settings ? lib.laws.filter((x) => settings.laws?.[x.key]) : lib.laws;
+  const due = chosen.reduce((n, x) => n + dueByLaw[x.title], 0);
+  return { due, dueByLaw, orphans, learned: cards.length - orphans.length, cards };
+}
+
+export async function reviewStatus(lib, settings = null) {
+  return reviewCounts(lib, await db.getAll("cards"), settings);
 }
 
 /**
@@ -114,25 +149,30 @@ export async function reviewStatus(data) {
  * targets：苦手条文の一覧で選んだ条（"法令名|条番号" の配列）。null なら苦手条文のすべて。
  * 問題数は設定の count。出せる問題が足りなければ、出せる数のセッションになる（size に設定した数を残す）。
  */
-export async function startSession(data, savedSettings, overrides = {}, targets = null) {
-  const settings = withDefaults({ ...savedSettings, ...overrides });
+export async function startSession(lib, savedSettings, overrides = {}, targets = null) {
+  // 以前のセッションの設定（「同じ設定でもう○問」）は、法令が 1 つだったころの形のことがある
+  const settings = withDefaults({ ...savedSettings, ...upgradeSettings(overrides) });
   const seed = (Date.now() ^ Math.floor(Math.random() * 0x7fffffff)) >>> 0;
   const rng = seededRandom(seed);
   const today = localDate();
   const weakStates = settings.range === "weakArticles" ? await loadArticleStats() : new Map();
-  const { eligible, articleOrder } = candidatesFor(data, settings, weakStates, targets);
+  const { eligible, articleOrder } = candidatesFor(lib, settings, weakStates, targets);
   const cards = await loadCards();
   const plan = planSession(eligible, cards, settings, rng, today, settings.count, articleOrder);
   // 同じ語の復習が重なった穴は、段階を変えずに翌日へ回す
   for (const id of plan.bury) await db.put("cards", { ...cards.get(id), due: addDays(today, 1) });
   const picked = plan.questions;
   if (picked.length === 0) return null;
-  const { units, holes } = indexData(data);
+  const { units, holes } = indexData(lib);
+  const revisions = {};
   const questions = picked.map((q) => {
-    const unit = units.get(q.unitId).unit;
+    const { unit, article } = units.get(q.unitId);
+    const law = lib.byKey.get(article.lawKey);
+    revisions[law.title] = law.law.revisionId;
     const out = { ...q };
     if (settings.mode === "choice") {
-      out.choices = Object.fromEntries(q.holeIds.map((id) => [id, makeChoices(holes.get(id), data, rng)]));
+      // 選択肢のダミーは、その穴の法令の混同セットと語の一覧から選ぶ
+      out.choices = Object.fromEntries(q.holeIds.map((id) => [id, makeChoices(holes.get(id), law.data, rng)]));
     }
     if (settings.mode === "order") {
       const hole = holes.get(q.holeIds[0]);
@@ -154,8 +194,7 @@ export async function startSession(data, savedSettings, overrides = {}, targets 
     request: { settings: requestSettings(settings), targets },
     review: plan.review,     // 期限の来た復習の問題の数（先頭から）
     buried: plan.bury.length,
-    law: data.law.title,
-    revisionId: data.law.revisionId,
+    revisions,               // 出題した法令の条文データの版（法令名 → 改正ID）。版が変わったら再開しない
     questions,
     index: 0,            // いま解いている問題
     sub: 0,              // 複数穴のとき、いま答えている穴の番号
@@ -184,10 +223,11 @@ export async function saveSession(session) {
  * 解答の記録・復習の状態・条の集計・セッションを、1 つのトランザクションで書く（途中で失敗しても食い違わない）。
  * 戻り値 { answer, article }。article は条の集計（苦手条文。answer.articleEvent に「入った／卒業した」）。
  */
-export async function recordAnswer(session, data, unitInfo, hole, result, given) {
+export async function recordAnswer(session, lib, unitInfo, hole, result, given) {
   // 復習の状態を更新する（段階と次の復習日）。結果画面に次の復習日を出すため、解答にも写しておく
   const today = localDate();
   const now = isoWithOffset();
+  const law = lib.byKey.get(unitInfo.article.lawKey).law;           // その穴の法令（法令名・改正ID）
   const old = await db.get("cards", hole.id);
   const card = {
     ...(old ?? { firstAnsweredAt: now }),
@@ -201,8 +241,8 @@ export async function recordAnswer(session, data, unitInfo, hole, result, given)
     kind: hole.kind ?? null,
     unitId: unitInfo.unit.id,
     articleNum: unitInfo.article.num,
-    law: data.law.title,
-    revisionId: data.law.revisionId,
+    law: law.title,
+    revisionId: law.revisionId,
   };
   const attempt = {
     answeredAt: now,
@@ -211,8 +251,8 @@ export async function recordAnswer(session, data, unitInfo, hole, result, given)
     holeId: hole.id,
     unitId: unitInfo.unit.id,
     articleNum: unitInfo.article.num,
-    law: data.law.title,
-    revisionId: data.law.revisionId,
+    law: law.title,
+    revisionId: law.revisionId,
     ...result,
     // 一覧表示（孤児の確認など）のための写し
     ref: unitInfo.unit.ref,
