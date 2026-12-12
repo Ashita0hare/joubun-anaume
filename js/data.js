@@ -120,3 +120,18 @@ export function articleFeatures(article) {
 export function relativeRef(article, unit) {
   return unit.ref.startsWith(article.label) ? unit.ref.slice(article.label.length) : unit.ref;
 }
+
+/**
+ * ユニットの属する項の、全部のユニット（項・号・号の細分・表の行。条文の順）。
+ * parent を親の項（parent のないユニット）までたどり、その項と、その項を親にたどれるユニットを集める。
+ */
+export function paragraphUnits(article, unit) {
+  const byId = new Map(article.units.map((u) => [u.id, u]));
+  const rootOf = (u) => {
+    let x = u;
+    for (let i = 0; i < 10 && x.parent && byId.has(x.parent); i++) x = byId.get(x.parent);
+    return x;
+  };
+  const root = rootOf(unit);
+  return article.units.filter((u) => rootOf(u) === root);
+}

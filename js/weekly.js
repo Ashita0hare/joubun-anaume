@@ -3,7 +3,9 @@
 //   - 画面を開いたときの週：今日が日曜ならその週、月〜土なら直前に終わった週（学習管理アプリと同じ）
 //   - 解答数・正解数は選択式・入力式・並べ替え。自己採点は ○△× の件数で別に数える
 //   - 苦手な条文：その週の誤答（自動採点の不正解＋自己採点の×。△は含めない）が 2 回以上の条
+//   - カテゴリ別の正答率（設計書 9.1 の 2）はテキストにだけ入れる。学習管理アプリ用の JSON は version 1 のまま変えない
 
+import { categoryTextLines } from "./category.js";
 import { addDays } from "./srs.js";
 
 export const WEEKLY_TYPE = "joubun-anaume-weekly";
@@ -50,7 +52,7 @@ export function articleIndexOf(data) {
   }));
 }
 
-const inWeek = (attempt, start, end) => {
+export const inWeek = (attempt, start, end) => {
   const day = String(attempt.answeredAt ?? "").slice(0, 10);
   return day >= start && day <= end;
 };
@@ -118,8 +120,9 @@ const percent = (correct, answered) => (answered ? `${Math.round((correct / answ
 /**
  * テキストの週次レポート（コピーして使う）。report は buildWeekly の戻り値。
  * laws は いまの条文データの law（法令名・改正ID・施行日）の配列（施行日を出すため。1 つなら配列でなくてもよい）。
+ * categories：その週のカテゴリ別の数（全法令の合計。{ カテゴリ → 数 }。category.js）。なければ入れない。
  */
-export function weeklyText(report, articles, laws) {
+export function weeklyText(report, articles, laws, categories = null) {
   const current = Array.isArray(laws) ? laws : [laws];
   const s = report.summary;
   const lines = [
@@ -146,7 +149,10 @@ export function weeklyText(report, articles, laws) {
     if (m.answered) lines.push(`・${MODE_LABELS[mode]}：${m.answered}問中 ${m.correct}問正解（${percent(m.correct, m.answered)}）`);
   }
   if (selfCount) lines.push(`・自己採点：○${self.o}　△${self.d}　×${self.x}`);
-  lines.push(`セッション：${s.sessions}回`, "", `この週の苦手条文トップ${TEXT_TOP}（誤答${WEAK_MIN_WRONG}回以上）`);
+  lines.push(`セッション：${s.sessions}回`);
+  const catLines = categories ? categoryTextLines(categories) : [];
+  if (catLines.length) lines.push("", ...catLines);
+  lines.push("", `この週の苦手条文トップ${TEXT_TOP}（誤答${WEAK_MIN_WRONG}回以上）`);
   const top = report.weak_articles.slice(0, TEXT_TOP);
   if (!top.length) lines.push(`誤答が${WEAK_MIN_WRONG}回以上の条文はありません。`);
   top.forEach((w, i) => {

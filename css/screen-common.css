@@ -54,3 +54,12 @@
 .screen .backup-notice { margin: 12px 0; padding: 10px 12px; border: 2px solid var(--accent); border-radius: 10px; background: var(--bg); }
 .screen .backup-notice p { margin: 0 0 8px; }
 .screen .backup-notice.strong { border-color: var(--bad); background: var(--bad-bg); }
+
+/* カテゴリ別の正答率の表（設定・データ・週次レポート。設計書 9.1 の 2） */
+.screen .cat-table { width: 100%; border-collapse: collapse; font-size: 13px; margin: 0 0 8px; }
+.screen .cat-table th, .screen .cat-table td { padding: 6px 4px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+.screen .cat-table thead th { color: var(--muted); font-weight: 400; font-size: 12px; }
+.screen .cat-table tbody th { font-weight: 600; }
+.screen .cat-table td { white-space: nowrap; }
+.screen .cat-details { margin: 0 0 8px; }
+.screen .cat-details summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; font-size: 14px; }

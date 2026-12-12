@@ -44,3 +44,15 @@
 .screen[data-screen="quiz"] .feedback-event { font-weight: 600; }
 .screen[data-screen="quiz"] .quiz-end { margin: 16px 0 0; text-align: right; }
 .screen[data-screen="quiz"] .confirm-box.quiz-end { text-align: left; }
+
+/* 答えた後の、項の全文（設計書 9.1 の 1）。骨格読みでも、かっこ書きは消さずに薄い色で出す */
+.screen[data-screen="quiz"] .quiz-text.full .paren { color: var(--muted); }
+.screen[data-screen="quiz"] .quiz-text.full .blank { color: var(--text); }
+.screen[data-screen="quiz"] .quiz-text.full .full-unit { margin: 0 0 4px; padding: 2px 6px; border: 2px solid transparent; border-radius: 8px; }
+.screen[data-screen="quiz"] .quiz-text.full .full-unit.current { border-color: var(--accent); }
+.screen[data-screen="quiz"] .quiz-text.full .full-unit.kind-item,
+.screen[data-screen="quiz"] .quiz-text.full .full-unit.kind-tableRow { padding-left: calc(6px + 1em); text-indent: -1em; }
+.screen[data-screen="quiz"] .quiz-text.full .full-unit.kind-subitem1,
+.screen[data-screen="quiz"] .quiz-text.full .full-unit.kind-subitem2,
+.screen[data-screen="quiz"] .quiz-text.full .full-unit.kind-subitem3 { padding-left: calc(6px + 2em); text-indent: -1em; }
+.screen[data-screen="quiz"] .quiz-text.full .full-label { font-weight: 700; }

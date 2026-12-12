@@ -13,3 +13,5 @@
   width: 100%; margin-bottom: 12px; padding: 8px; font-size: 13px; font-family: ui-monospace, monospace;
   border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text);
 }
+.screen[data-screen="weekly"] .weekly-cats { margin-top: 16px; }
+.screen[data-screen="weekly"] .weekly-cats h2 { font-size: 15px; margin: 0 0 8px; }

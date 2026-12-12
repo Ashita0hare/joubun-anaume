@@ -4,10 +4,11 @@
 // lib は全法令の条文データをまとめたもの（data.js の makeLibrary）。条には法令の印（lawKey・lawTitle）が付いている。
 
 import * as db from "./db.js";
+import { addAnswer, categoryOf, categoryRowKey } from "./category.js";
 import { normalizeArticleInput } from "./data.js";
 import {
-  chipTexts, eligibleHoles, makeChoices, parseArticleRange, seededRandom, selectedLaws, shuffleChips, upgradeSettings,
-  withDefaults,
+  chipTexts, eligibleHoles, makeChoices, normalizePresets, parseArticleRange, seededRandom, selectedLaws, shuffleChips,
+  upgradeSettings, withDefaults,
 } from "./quiz.js";
 import { addDays, applyAnswer, gradeOf, isDue, localDate, orphanCards, planSession } from "./srs.js";
 import { loadArticleStats, statsMeta } from "./stats.js";
@@ -46,6 +47,15 @@ export async function loadSettings() {
 
 export async function saveSettings(settings) {
   await db.setSetting("quiz", settings);
+}
+
+/** 出題範囲のプリセット（設定 presets。出題の設定 quiz とは別の行なので、「既定に戻す」では消えない）。 */
+export async function loadPresets() {
+  return normalizePresets(await db.getSetting("presets"));
+}
+
+export async function savePresets(presets) {
+  await db.setSetting("presets", presets);
 }
 
 /**
@@ -220,7 +230,7 @@ export async function saveSession(session) {
 
 /**
  * 解答を記録する（設計書 7.4 の項目）。result は { correct: true/false } か { self: "o" | "d" | "x" }。
- * 解答の記録・復習の状態・条の集計・セッションを、1 つのトランザクションで書く（途中で失敗しても食い違わない）。
+ * 解答の記録・復習の状態・条の集計・カテゴリ別の数・セッションを、1 つのトランザクションで書く（途中で失敗しても食い違わない）。
  * 戻り値 { answer, article }。article は条の集計（苦手条文。answer.articleEvent に「入った／卒業した」）。
  */
 export async function recordAnswer(session, lib, unitInfo, hole, result, given) {
@@ -265,8 +275,16 @@ export async function recordAnswer(session, lib, unitInfo, hole, result, given) 
   const previous = await db.get("stats", articleKey(attempt.law, attempt.articleNum));
   const { state, event } = applyArticleAnswer(previous, attempt);
   const article = { ...state, type: "article" };
+  // カテゴリ別の正答率（設計書 9.1 の 2）
+  const cat = categoryOf(attempt);
+  const extra = [];
+  if (cat) {
+    const key = categoryRowKey(attempt.law, cat);
+    const { type, law: _l, cat: _c, key: _k, ...counts } = (await db.get("stats", key)) ?? {};
+    extra.push(["stats", { key, type: "category", law: attempt.law, cat, ...addAnswer(counts, attempt) }]);
+  }
   const answer = { q: session.index, holeId: hole.id, given, ...result, stage: card.stage, nextDue: card.due, articleEvent: event };
   session.answers.push(answer);
-  await db.addAttempt(attempt, [["cards", card], ["stats", article], ["sessions", session]], (id) => [["stats", statsMeta(id)]]);
+  await db.addAttempt(attempt, [["cards", card], ["stats", article], ...extra, ["sessions", session]], (id) => [["stats", statsMeta(id)]]);
   return { answer, article };
 }

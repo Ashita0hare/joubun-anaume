@@ -1,15 +1,17 @@
 // 画面 9 週次レポート（設計書 6.2・7 章）。
 //   - 上部：「学習管理アプリを開く」リンク・「学習管理アプリ用にコピー」ボタン・前の週／次の週
-//   - テキストの週次レポート（1 週間の解答数・正答率・苦手条文トップ 10）と「レポートをコピー」
+//   - テキストの週次レポート（1 週間の解答数・正答率・カテゴリ別の正答率・苦手条文トップ 10）と「レポートをコピー」
+//   - 法令が 2 つ以上あるときは、その週のカテゴリ別の表（合計と法令ごとの内訳）も出す
 //   - 週は #/weekly/2026-12-07 のように URL に入れる（ブラウザの「戻る」で前に見た週に戻れる）
 
 import * as db from "./db.js";
 import { loadSettings, isoWithOffset } from "./session.js";
 import { addDays, localDate } from "./srs.js";
-import { applyFontSize } from "./screens.js";
+import { buildCategoryStats, sumTables } from "./category.js";
+import { applyFontSize, categorySection } from "./screens.js";
 import { appBar, h } from "./ui.js";
 import {
-  SCHEDULE_APP_URL, articleIndexOf, buildWeekly, dayLabel, defaultWeekStart, mondayOf, weekEnd, weekday, weeklyText,
+  SCHEDULE_APP_URL, articleIndexOf, buildWeekly, dayLabel, defaultWeekStart, inWeek, mondayOf, weekEnd, weekday, weeklyText,
 } from "./weekly.js";
 
 /** requested は URL の日付（なければ、今日から決まる週）。今週より先の週は出さない。 */
@@ -23,7 +25,9 @@ export async function renderWeekly(root, lib, requested = null) {
   const attempts = await db.getRange("attempts", "answeredAt", start, addDays(start, 7));
   const articles = articleIndexOf(lib);
   const report = buildWeekly(attempts, start, articles, isoWithOffset());
-  const text = weeklyText(report, articles, lib.laws.map((x) => x.law));
+  // カテゴリ別の正答率（その週の分。設計書 9.1 の 2）：テキストには全法令の合計、画面には法令ごとの内訳も
+  const categories = buildCategoryStats(attempts.filter((a) => inWeek(a, start, weekEnd(start))));
+  const text = weeklyText(report, articles, lib.laws.map((x) => x.law), sumTables([...categories.values()]));
 
   const status = h("p", { class: "weekly-status", role: "status" });
   const fallback = h("div");
@@ -62,6 +66,9 @@ export async function renderWeekly(root, lib, requested = null) {
       fallback,
       h("pre", { class: "weekly-text" }, text),
       h("button", { class: "wide", onclick: () => copy(text, "週次レポート") }, "レポートをコピー"),
+      lib.laws.length > 1 && categories.size ? h("section", { class: "weekly-cats" },
+        h("h2", {}, "この週のカテゴリ別の正答率"),
+        ...categorySection(lib, categories)) : null,
       h("p", { class: "muted small" }, "「学習管理アプリ用にコピー」は、この週の結果をデータ（JSON）でコピーします。"
         + "学習管理アプリを開いて貼り付けると取り込まれます。")),
   );

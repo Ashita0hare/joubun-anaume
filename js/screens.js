@@ -2,14 +2,18 @@
 
 import * as db from "./db.js";
 import { BLOCK_KIND_NAMES, HOLE_CAT_NAMES, LOC_NAMES, PAREN_KIND_NAMES, withLaw } from "./data.js";
-import { BLOCK_KINDS, COUNT_CHOICES, DEFAULT_LAWS, MODES, WORD_CATS, defaultSettings, upgradeSettings } from "./quiz.js";
+import { categoryRows, ratePercent, sumTables } from "./category.js";
+import {
+  BLOCK_KINDS, COUNT_CHOICES, DEFAULT_LAWS, MAX_PRESETS, MODES, NEW_MIN_CHOICES, WORD_CATS, defaultSettings, presetToSettings, putPreset,
+  upgradeSettings,
+} from "./quiz.js";
 import { isGood } from "./quiz-screen.js";
 import {
-  candidatesFor, currentSession, indexData, isResumable, isoWithOffset, loadCards, loadSettings, questionsDone,
-  reviewStatus, saveSettings, startSession,
+  candidatesFor, currentSession, indexData, isResumable, isoWithOffset, loadCards, loadPresets, loadSettings, questionsDone,
+  reviewStatus, savePresets, saveSettings, startSession,
 } from "./session.js";
-import { INTERVALS, RANGES, daysBetween, localDate, maxQuestions } from "./srs.js";
-import { loadArticleStats, statsRows } from "./stats.js";
+import { INTERVALS, RANGES, daysBetween, localDate, maxQuestions, newMinOf } from "./srs.js";
+import { loadArticleStats, loadCategoryStats, statsRows } from "./stats.js";
 import {
   BACKUP_ACCEPT, STORE_NAMES, backupFileName, backupStatus, buildBackup, shareableFile, storesToRestore, validateBackup,
   withBackupTime,
@@ -34,13 +38,19 @@ const defaultLawChoice = (lib, s) => {
   return keys.length === DEFAULT_LAWS.length && DEFAULT_LAWS.every((k) => keys.includes(k));
 };
 
-function settingsSummary(lib, s) {
+/**
+ * 設定の要約（ホームのボタンの下の小さい字）。showLaw：法域を常に出す（プリセット。設計書 9.1 の 3）。
+ * いまの設定のボタンは、法域が既定（特許法だけ）でないときだけ出す。
+ */
+function settingsSummary(lib, s, { showLaw = false } = {}) {
   const laws = chosenLaws(lib, s);
+  const range = s.range ?? "normal";
   const parts = [];
-  if (!defaultLawChoice(lib, s)) parts.push(laws.length ? laws.map((x) => x.title).join("・") : "法域なし");
+  if (showLaw || !defaultLawChoice(lib, s)) parts.push(laws.length ? laws.map((x) => x.title).join("・") : "法域なし");
   parts.push(MODES[s.mode], s.multi ? "複数穴" : "1問1穴");
   if (s.skeleton) parts.push("骨格読み");
-  if ((s.range ?? "normal") !== "normal") parts.push(RANGES[s.range]);
+  if (range !== "normal") parts.push(RANGES[s.range]);
+  else if (newMinOf(s, s.count) > 0) parts.push(`新しい穴を最低${newMinOf(s, s.count)}問`);
   if (s.jun === false) parts.push("準用規定を除く");
   const ranges = laws.filter((x) => (s.articleRanges?.[x.key] ?? "").trim());
   for (const x of ranges) parts.push(`範囲 ${laws.length > 1 ? `${x.title} ` : ""}${s.articleRanges[x.key].trim()}`);
@@ -99,6 +109,9 @@ function maxFor(lib, settings, weakStates, cards) {
   return maxQuestions(eligible, cards, settings, localDate());
 }
 
+/** ボタンの要約に添える「この設定では最大○問」（出せる問題が足りないときだけ）。 */
+const maxNote = (max, count) => (max === 0 ? "・この設定では出題できる問題がありません" : max < count ? `・この設定では最大${max}問` : "");
+
 // ---------------------------------------------------------------- ホーム
 
 export async function renderHome(root, lib, flash = null) {
@@ -110,8 +123,14 @@ export async function renderHome(root, lib, flash = null) {
   const backup = await loadBackupState();
   const weakStates = await loadArticleStats();
   const weakCount = weakArticleList(weakStates.values(), articleIndexOf(lib)).length;
-  const max = maxFor(lib, settings, weakStates, new Map(status.cards.map((c) => [c.holeId, c])));
-  const startNote = max === 0 ? "・この設定では出題できる問題がありません" : max < settings.count ? `・この設定では最大${max}問` : "";
+  const cardMap = new Map(status.cards.map((c) => [c.holeId, c]));
+  const startNote = maxNote(maxFor(lib, settings, weakStates, cardMap), settings.count);
+  // 保存した出題範囲（プリセット）：1 タップで始める（いまの出題の設定は変えない。設計書 9.1 の 3）
+  const presetButtons = (await loadPresets()).map((p) => {
+    const s = presetToSettings(p, settings.fontSize);
+    return h("button", { class: "wide preset-start", onclick: () => begin(lib, message, p.settings) },
+      `${p.name}（${s.count}問）`, h("small", {}, settingsSummary(lib, s, { showLaw: true }) + maxNote(maxFor(lib, s, weakStates, cardMap), s.count)));
+  });
   const message = h("div", { class: "start-message" });
   const exportFromHome = async () => {
     const result = await exportRecords(lib);
@@ -146,6 +165,7 @@ export async function renderHome(root, lib, flash = null) {
           "今日の復習をする", h("small", {}, `${MODES[settings.mode]}・期限の来た穴を最大${settings.count}問`)) : null,
         h("button", { class: resumable || status.due > 0 ? "wide" : "primary wide", onclick: () => begin(lib, message) },
           `${settings.count}問を始める`, h("small", {}, settingsSummary(lib, settings) + startNote)),
+        ...presetButtons,
         h("a", { class: "button wide", href: "#/setup" }, "出題の設定"),
         h("a", { class: "button wide", href: "#/weak" }, `苦手条文（${weakCount}条）`),
         h("a", { class: "button wide", href: "#/weekly" }, "週次レポート"),
@@ -187,6 +207,10 @@ export async function renderSetup(root, lib) {
   const startBox = h("div", { class: "start-message" });
   const startButton = h("button", { class: "primary wide", onclick: () => begin(lib, startBox) });
   const several = lib.laws.length > 1;
+  let presets = await loadPresets();
+  const presetBox = h("div", { class: "preset-message" });     // プリセットの上書き・削除の確認と、お知らせを出す場所
+  const presetName = h("input", { type: "text", class: "answer-input", maxlength: 30, placeholder: "名前（例：実用新案法の準用）",
+    "aria-label": "保存する名前" });
 
   // 出題できる最大の問題数を、その場で表示する（設計書 5.1）
   const update = () => {
@@ -238,12 +262,56 @@ export async function renderSetup(root, lib) {
     });
   };
 
+  // ---- 保存した出題範囲（プリセット。設計書 9.1 の 3）
+  const notice = (text, ok = true) => presetBox.replaceChildren(h("p", { class: `small ${ok ? "preset-ok" : "warn"}`, role: "status" }, text));
+  const confirmBox = (text, label, onYes) => presetBox.replaceChildren(h("div", { class: "confirm-box", role: "status" },
+    h("p", {}, text),
+    h("div", { class: "confirm-actions" },
+      h("button", { class: "primary", onclick: onYes }, label),
+      h("button", { onclick: () => presetBox.replaceChildren() }, "やめる"))));
+  const storePresets = async (next, text) => {
+    presets = next;
+    await savePresets(presets);
+    render();
+    notice(text);
+  };
+  const savePreset = () => {
+    const name = presetName.value.trim();
+    const result = putPreset(presets, name, settings);
+    if (result.error) return notice(result.error, false);
+    if (!result.replaced) return storePresets(result.presets, `「${name}」として保存しました。ホームにボタンが出ます。`);
+    confirmBox(`「${name}」はもうあります。いまの設定で上書きしますか？`, "上書きする",
+      () => storePresets(putPreset(presets, name, settings).presets, `「${name}」を上書きしました。`));
+  };
+  const presetSection = () => h("fieldset", {}, h("legend", {}, "保存した出題範囲"),
+    presets.length
+      ? h("ul", { class: "preset-list" }, presets.map((p) => h("li", {},
+        h("p", { class: "preset-name" }, h("strong", {}, p.name), " ",
+          h("span", { class: "muted small" }, `${presetToSettings(p).count}問・`
+            + settingsSummary(lib, presetToSettings(p, settings.fontSize), { showLaw: true }))),
+        h("div", { class: "preset-actions" },
+          h("button", { onclick: () => {
+            settings = presetToSettings(p, settings.fontSize);
+            presetName.value = p.name;
+            render();
+            notice(`「${p.name}」を呼び出しました（いまの出題の設定が、この内容に変わりました）。`);
+          } }, "呼び出す"),
+          h("button", { class: "danger-outline", onclick: () => confirmBox(`「${p.name}」を削除しますか？`, "削除する",
+            () => storePresets(presets.filter((x) => x !== p), `「${p.name}」を削除しました。`)) }, "削除")))))
+      : h("p", { class: "muted small" }, "まだありません。下の設定を決めてから、名前を付けて保存できます。"),
+    h("div", { class: "preset-save" }, presetName,
+      h("button", { onclick: savePreset }, "名前を付けて保存")),
+    h("p", { class: "muted small" }, `問題数・法域・条文の範囲を含む、この画面の設定一式を保存します（文字の大きさは除く。最大${MAX_PRESETS}件）。`
+      + "保存したものはホームにボタンで並び、1 回押すと始まります。"),
+    presetBox);
+
   const render = () => {
     const isWord = settings.mode === "choice" || settings.mode === "input" || settings.mode === "self";
     const isBlock = settings.mode === "order" || settings.mode === "self";
     root.replaceChildren(
       appBar("出題の設定", "#/"),
       h("main", { class: "setup" },
+        presetSection(),
         several ? h("fieldset", {}, h("legend", {}, "法域"),
           h("div", { class: "opt-grid" }, ...lib.laws.map((x) => h("label", { class: "opt" },
             h("input", { type: "checkbox", checked: !!settings.laws[x.key],
@@ -258,12 +326,19 @@ export async function renderSetup(root, lib) {
           ...Object.entries(MODES).map(([k, label]) => radio("mode", k, label, settings.mode, (v) => { settings.mode = v; }))),
         h("fieldset", {}, h("legend", {}, "1回の問題数"),
           h("select", { class: "count-select", "aria-label": "1回の問題数",
-            onchange: (e) => { settings.count = Number(e.target.value); update(); } },
+            onchange: (e) => { settings.count = Number(e.target.value); update(); render(); } },
           ...COUNT_CHOICES.map((n) => h("option", { value: n, selected: n === settings.count }, `${n}問`))),
           h("p", { class: "muted small" }, "1セッションで同じ語は1回までなので、出せる問題が足りないときは、出せる数で終わります。")),
         h("fieldset", {}, h("legend", {}, "出題の範囲"),
           ...Object.entries(RANGES).map(([k, label]) => radio("range", k, label, settings.range ?? "normal", (v) => { settings.range = v; })),
+          (settings.range ?? "normal") === "normal" ? h("label", { class: "opt new-min" }, "新しい穴を最低",
+            h("select", { class: "count-select", "aria-label": "新しい穴を最低何問出すか",
+              onchange: (e) => { settings.newMin = Number(e.target.value); update(); } },
+            ...NEW_MIN_CHOICES.filter((n) => n <= settings.count || n === settings.newMin).map((n) => h("option",
+              { value: n, selected: n === settings.newMin }, n === 0 ? "0問（今までどおり）" : `${n}問`))),
+            settings.newMin > settings.count ? h("small", { class: "muted" }, `（問題数の${settings.count}問まで）`) : null) : null,
           h("p", { class: "muted small" }, "「復習＋新しい穴」は、期限の来た復習を先に出し、残りを解いたことのない穴で埋めます。"
+            + "「新しい穴を最低○問」を選ぶと、復習がたまっていても、その数だけ新しい穴を出します（出せなかった復習は、期限のまま翌日以降に出ます）。"
             + "苦手な穴（穴単位）は、最後に×か△だった穴と、×が2回以上ある穴で、その穴だけを出します。"
             + "苦手条文（条文単位）は、これまでの誤答が2回以上の条文で、正解済みの穴も含めて条文ごとに出します"
             + "（3回続けて正解すると卒業。一覧はホームの「苦手条文」）。")),
@@ -391,6 +466,7 @@ export async function renderData(root, lib, flash = null) {
     || (a.articleNum ?? "").localeCompare(b.articleNum ?? "", "ja", { numeric: true }));
   const row = (k, v) => [h("dt", {}, k), h("dd", {}, v)];
   const usage = await usageMB();
+  const categories = await loadCategoryStats();
   // 期限の来た復習の法令ごとの内訳（法令が 2 つ以上あるとき）
   const dueDetail = lib.laws.length > 1 ? `（${lib.laws.map((x) => `${x.title} ${status.dueByLaw[x.title]}`).join("・")}）` : "";
   const lawRows = (law) => [
@@ -421,6 +497,8 @@ export async function renderData(root, lib, flash = null) {
           row("今日の復習", `${status.due} 件${dueDetail}`),
           row("解いたことのある穴", `${status.learned} か所`),
           ...byStage.flatMap(([stage, days, n]) => row(`段階 ${stage}（${days}日ごと）`, `${n} か所`)))),
+      h("section", {}, h("h2", {}, "カテゴリ別の正答率（これまでの合計）"),
+        ...categorySection(lib, categories)),
       h("section", {}, h("h2", {}, `対応する穴がなくなった履歴（${orphans.length} 件）`),
         h("p", { class: "muted small" },
           "辞書の語を外したり、条文データを新しい版に取り直したりして、穴がなくなった学習履歴です。"
@@ -434,6 +512,36 @@ export async function renderData(root, lib, flash = null) {
               `最後に解いた日 ${String(c.lastAnsweredAt ?? "").slice(0, 10)}　段階 ${c.stage}　記録時の改正ID ${c.revisionId ?? "不明"}`))))
           : h("p", {}, "ありません。"))),
   );
+}
+
+// ---------------------------------------------------------------- カテゴリ別の正答率（設定・データ・週次レポート。設計書 9.1 の 2）
+
+/** カテゴリ別の表（table：{ カテゴリ → 数 }）。解答がなければ null。 */
+export function categoryTable(table) {
+  const rows = categoryRows(table);
+  if (!rows.length) return null;
+  return h("table", { class: "cat-table" },
+    h("thead", {}, h("tr", {}, h("th", {}, "カテゴリ"), h("th", {}, "正答率（正解／解答）"), h("th", {}, "自己採点 ○／△／×"))),
+    h("tbody", {}, rows.map((r) => h("tr", {},
+      h("th", { scope: "row" }, r.name),
+      h("td", {}, r.answered ? `${ratePercent(r)}（${r.correct}／${r.answered}）` : "—"),
+      h("td", {}, r.o + r.d + r.x ? `${r.o}／${r.d}／${r.x}` : "—")))));
+}
+
+/**
+ * 全法令の合計の表と、法令ごとの内訳（タップで開く。法令が 2 つ以上あるとき）。
+ * byLaw：Map（法令名 → { カテゴリ → 数 }）。
+ */
+export function categorySection(lib, byLaw) {
+  const total = categoryTable(sumTables([...byLaw.values()]));
+  if (!total) return [h("p", { class: "muted small" }, "まだ解答がありません。")];
+  const titles = [...lib.laws.map((x) => x.title), ...[...byLaw.keys()].filter((t) => !lib.byTitle.has(t))];
+  const details = lib.laws.length > 1 ? titles.filter((t) => byLaw.has(t)).map((t) => {
+    const table = categoryTable(byLaw.get(t));
+    return table ? h("details", { class: "cat-details" }, h("summary", {}, `${t}の内訳`), table) : null;
+  }) : [];
+  return [total, ...details.filter(Boolean),
+    h("p", { class: "muted small" }, "正答率は選択式・入力式・並べ替えの合計です。自己採点は○△×の件数を別に出します。")];
 }
 
 // ---------------------------------------------------------------- 学習記録の管理（書き出し・読み込み・すべて消す）

@@ -20,6 +20,9 @@ export function normalizeCount(n) {
   return COUNT_CHOICES.includes(v) ? v : SESSION_SIZE;
 }
 
+/** 「新しい穴を最低 N 問」で選べる数（0 は今までどおり。設計書 9.1 の 4）。 */
+export const NEW_MIN_CHOICES = [0, 1, 2, 3, 5, 10, 20, 30, 50];
+
 /** 法域の既定（特許法だけ。実用新案法などは、出題の設定でチェックを付けたときだけ出す。設計書 8.1 の 3）。 */
 export const DEFAULT_LAWS = ["patent"];
 
@@ -37,6 +40,7 @@ export function defaultSettings() {
     parenKinds: { exclude: true, include: true, limit: true, define: true, other: true },
     cats: Object.fromEntries(WORD_CATS.map((c) => [c, c !== "ref"])),   // 条番号は既定で出さない
     range: "normal",             // 出題の範囲：normal（復習＋新しい穴）/ due（今日の復習だけ）/ weak（苦手な穴だけ）/ weakArticles（苦手条文）
+    newMin: 0,                   // 新しい穴を最低 N 問（range が normal のときだけ使う。問題数より多ければ問題数）
     blocks: Object.fromEntries(BLOCK_KINDS.map((k) => [k, true])),
     articleRanges: {},           // 法令ごとの条文の範囲（法令の key → 例：29-39, 68, 48の3）。空ならすべて
     jun: true,                   // 準用規定の条文（本文が「…準用する。」で終わるユニット）も出すか（設計書 8.1 の 5）
@@ -71,11 +75,48 @@ export function withDefaults(raw) {
   // 法域は、保存した選び方をそのまま使う（書いていない法令は出さない。あとで足した法令も、チェックを付けるまで出ない）
   merged.laws = { ...(saved.laws ?? d.laws) };
   merged.count = normalizeCount(merged.count);
+  if (!NEW_MIN_CHOICES.includes(merged.newMin)) merged.newMin = 0;
   return merged;
 }
 
 /** 法域で選んでいる法令の key（laws：法令の key の並び。この順で返す）。 */
 export const selectedLaws = (settings, laws) => laws.filter((key) => settings.laws?.[key]);
+
+// ---------------------------------------------------------------- 出題範囲のプリセット（設計書 9.1 の 3）
+//   設定 presets（IndexedDB の settings の 1 行）に [{ name, settings }] で持つ。最大 10 件
+//   settings は出題の設定一式（文字の大きさは除き、問題数・法域・法令ごとの条文の範囲は含める）
+
+export const MAX_PRESETS = 10;
+
+/** プリセットに入れる設定（文字の大きさは出題に関係しないので除く。セッションの request と同じ形）。 */
+export function presetSettings(settings) {
+  const { fontSize, ...rest } = settings;
+  return structuredClone(rest);
+}
+
+/** 保存したプリセットの一覧をそろえる（おかしな行は捨て、最大 10 件）。 */
+export function normalizePresets(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((p) => p && typeof p.name === "string" && p.name.trim() && p.settings && typeof p.settings === "object")
+    .slice(0, MAX_PRESETS);
+}
+
+/**
+ * プリセットを保存した後の一覧。同じ名前があれば、その場所で置き換える（上書き）。
+ * 戻り値 { presets, replaced }。名前が空・11 件目になるときは { error } を返す（一覧は変えない）。
+ */
+export function putPreset(presets, name, settings) {
+  const key = String(name ?? "").trim();
+  if (!key) return { error: "名前を入れてください。" };
+  const index = presets.findIndex((p) => p.name === key);
+  const entry = { name: key, settings: presetSettings(settings) };
+  if (index >= 0) return { presets: presets.map((p, i) => (i === index ? entry : p)), replaced: true };
+  if (presets.length >= MAX_PRESETS) return { error: `保存できるのは${MAX_PRESETS}件までです。使わないものを削除してから保存してください。` };
+  return { presets: [...presets, entry], replaced: false };
+}
+
+/** プリセットの設定を、いまの文字の大きさと合わせて出題の設定にする（古い形の設定も補う）。 */
+export const presetToSettings = (preset, fontSize = "medium") => withDefaults({ ...upgradeSettings(preset.settings), fontSize });
 
 // ---------------------------------------------------------------- 乱数（テストで同じ結果を出せるよう差し替えられる）
 

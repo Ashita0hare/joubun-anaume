@@ -1,7 +1,7 @@
 // 画面「出題」：選択式・入力式・自己採点・並べ替え。答えるボタンは画面の下（親指で押しやすい位置）に置く。
 
 import { nestRanges, renderAnnotated, unitRanges } from "./annotate.js";
-import { HOLE_CAT_NAMES, BLOCK_KIND_NAMES, withLaw } from "./data.js";
+import { HOLE_CAT_NAMES, BLOCK_KIND_NAMES, paragraphUnits, withLaw } from "./data.js";
 import { isCorrectInput, numericPeriodUnit } from "./normalize.js";
 import { MODES, chipTexts, isCorrectOrder } from "./quiz.js";
 import {
@@ -60,7 +60,9 @@ export class QuizScreen {
           this.question.review ? h("span", { class: "tag review" }, "復習") : null,
           weak?.weak ? h("span", { class: "tag weak" }, `苦手条文　卒業まであと${remainingToGraduate(weak)}回`) : null,
           this.holeIds.length > 1 ? h("span", { class: "muted" }, `　穴 ${s.sub + 1} / ${this.holeIds.length}`) : null),
-        h("div", { class: `quiz-text${s.settings.skeleton ? " skeleton" : ""}` }, this.renderText(unit, hole)),
+        this.state === "answered"
+          ? h("div", { class: "quiz-text full" }, this.renderFullText(article, unit, hole))
+          : h("div", { class: `quiz-text${s.settings.skeleton ? " skeleton" : ""}` }, this.renderText(unit, hole)),
         this.state === "answered" ? this.renderFeedback(hole) : null,
         this.renderEndEarly()),
       h("footer", { class: "answer-bar" }, this.renderAnswerArea(unit, hole)),
@@ -114,6 +116,24 @@ export class QuizScreen {
       }
     }
     return fragment;
+  }
+
+  /**
+   * 答えた後の表示：その項の全文と穴の位置（設計書 9.1 の 1）。
+   *   - 号・柱書の問題では、柱書と全部の号を出し（parent で親の項をたどる）、いまの号を枠で強調する
+   *   - 号のない項は、いまと同じ文に答えが入った形
+   *   - 答えた穴は色付き（正解は緑・不正解は赤）。骨格読みでも、かっこ書きを薄い色で出す（CSS の .quiz-text.full）
+   */
+  renderFullText(article, unit, hole) {
+    const units = paragraphUnits(article, unit);
+    if (units.length <= 1) return this.renderText(unit, hole);
+    return units.map((u) => {
+      const current = u.id === unit.id;
+      const label = u.kind === "paragraph" ? "" : u.title ?? "";
+      return h("div", { class: `full-unit kind-${u.kind}${current ? " current" : ""}` },
+        label ? h("span", { class: "full-label" }, label, "　") : null,
+        current ? this.renderText(u, hole) : plainText(u));
+    });
   }
 
   // ---------------------------------------------------------------- 下の解答欄
@@ -254,3 +274,10 @@ export class QuizScreen {
 }
 
 export const isGood = (a) => (a.self ? a.self === "o" : a.correct === true);
+
+/** 穴のない条文の文（文の所在とかっこ書きの印だけ）。 */
+function plainText(unit) {
+  const nodes = nestRanges(unitRanges(unit, { sentence: true, paren: true, hole: false }));
+  return renderAnnotated(unit.text, nodes, (range) => (range.layer === "sentence"
+    ? h("span", { class: `sent loc-${range.data.loc}` }) : h("span", { class: "paren" })));
+}

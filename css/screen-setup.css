@@ -14,3 +14,13 @@
   min-height: 44px; min-width: 8em; padding: 6px 10px; font-size: 16px;
   border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text);
 }
+
+/* 保存した出題範囲（プリセット。設計書 9.1 の 3） */
+.screen[data-screen="setup"] .preset-list { list-style: none; padding: 0; margin: 0 0 8px; }
+.screen[data-screen="setup"] .preset-list li { border-bottom: 1px solid var(--line); padding: 6px 0; }
+.screen[data-screen="setup"] .preset-name { margin: 0 0 4px; overflow-wrap: anywhere; }
+.screen[data-screen="setup"] .preset-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.screen[data-screen="setup"] .preset-save { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; margin: 8px 0 4px; }
+.screen[data-screen="setup"] .danger-outline { color: var(--bad); border-color: var(--bad); }
+.screen[data-screen="setup"] .preset-ok { color: var(--good); }
+.screen[data-screen="setup"] .setup .opt.new-min { flex-wrap: wrap; }
